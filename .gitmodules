@@ -1,0 +1,3 @@
+[submodule "envora-trinity"]
+	path = envora-trinity
+	url = https://github.com/EtharaLabs/envora-trinity.git
