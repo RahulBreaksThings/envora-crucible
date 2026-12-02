@@ -1,0 +1,182 @@
+schema_version = "1.4"
+
+[task]
+name = "ethara/envora-parquet-go-variant-spec"
+project_id = "Envora-001"
+version = "1.0.0"
+
+[metadata]
+uuid = "d27e55cd-83d3-5414-934b-71c3c1c47a4d"
+difficulty = "easy"
+authors = [
+    { name = "shivani.sehgal@ethara.ai" },
+    { name = "rahul.yadav@ethara.ai" },
+]
+tags = [
+  "crossrepo",
+  "go",
+  "source-level",
+  "parquet-go",
+  "parquet-format",
+  "read-across-edit-one",
+]
+supported_platforms = [
+  "linux/amd64",
+  "linux/arm64",
+]
+
+[metadata.provenance]
+target_repo = "parquet-go/parquet-go"
+external_repo = "apache/parquet-format"
+base_commit = "3564a3f3f6acda6cb3e2298cf50c802bf4d2aa92"
+pr_url = "https://github.com/parquet-go/parquet-go/pull/551"
+
+[[repos]]
+name = "parquet-format"
+url = "https://github.com/apache/parquet-format.git"
+commit = "8a5e04bdecf100e8e981daacfa117e8b5aadacb9"
+path = "/workspace/parquet-format"
+editable_install = false
+install_order = 0
+sanitize_history = true
+
+[[repos]]
+name = "parquet-go"
+url = "https://github.com/parquet-go/parquet-go.git"
+commit = "3564a3f3f6acda6cb3e2298cf50c802bf4d2aa92"
+path = "/workspace/parquet-go"
+editable_install = true
+install_order = 1
+sanitize_history = true
+
+[environment]
+force_build = true
+docker_image = "426628337772.dkr.ecr.ap-south-1.amazonaws.com/envora:d27e55cd-env-ma2@sha256:486e1e0f2c8b78487a0fd0f2ae236b4cf4cc09deed26d0322090c1402fbbb38c"
+resolved_image_digest = "sha256:486e1e0f2c8b78487a0fd0f2ae236b4cf4cc09deed26d0322090c1402fbbb38c"
+cpus = 4
+memory_mb = 8192
+storage_mb = 20480
+environment_form = "environment/Dockerfile"
+network_mode = "public"
+build_timeout_sec = 3600.0
+
+[agent]
+timeout_sec = 10800.0
+turn_budget = 600
+max_turns = 600
+network_mode = "allowlist"
+allowed_hosts = [ "192.168.64.1",]
+
+[verifier]
+timeout_sec = 2700.0
+environment_mode = "separate"
+network_mode = "allowlist"
+allowed_hosts = [ "api.anthropic.com", "api.openai.com",]
+
+[[verifier.collect]]
+command = "tar -C / -czf /tmp/agent_workspace.tgz workspace"
+service = "main"
+timeout_sec = 600.0
+
+[[artifacts]]
+source = "/tmp/agent_workspace.tgz"
+destination = "agent_workspace.tgz"
+
+[[artifacts]]
+source = "/logs/agent/trajectory.json"
+destination = "trajectory.json"
+
+[verifier.environment]
+force_build = true
+docker_image = "426628337772.dkr.ecr.ap-south-1.amazonaws.com/envora:d27e55cd-verifier-ma2@sha256:f9ffe9a7c4ebcf6ed29b0273c01abd60919143f34f0e00b24f191246ba67b22b"
+resolved_image_digest = "sha256:f9ffe9a7c4ebcf6ed29b0273c01abd60919143f34f0e00b24f191246ba67b22b"
+network_mode = "allowlist"
+allowed_hosts = [ "api.anthropic.com", "api.openai.com",]
+build_timeout_sec = 3600.0
+os = "linux"
+cpus = 4
+memory_mb = 8192
+storage_mb = 20480
+
+[verifier.env]
+ANTHROPIC_API_KEY = "${ANTHROPIC_API_KEY:-}"
+ANTHROPIC_BASE_URL = "${ANTHROPIC_BASE_URL:-}"
+OPENAI_API_KEY = "${OPENAI_API_KEY:-}"
+OPENAI_BASE_URL = "${OPENAI_BASE_URL:-}"
+REWARDKIT_JUDGE = "${REWARDKIT_JUDGE:-}"
+REWARDKIT_REASONING_EFFORT = "${REWARDKIT_REASONING_EFFORT:-}"
+CLAUDE_CODE_OAUTH_TOKEN = "${CLAUDE_CODE_OAUTH_TOKEN:-}"
+
+[verifier.site_runtime]
+version = "3.1.0"
+capabilities = []
+
+[verifier.f2p_p2p]
+per_repo = true
+
+[[verifier.f2p_p2p.repo_tests]]
+repo = "parquet-go"
+test_patch = "tests/outcome/test.patch"
+f2p_tests = [
+  "variant/fuzz_test.go::FuzzDecode",
+  "variant/fuzz_test.go::FuzzDecodeMetadata",
+  "variant/codec_invariants_test.go::TestCodecGrammarInvariantsRandomized",
+  "variant/codec_invariants_test.go::TestCodecGrammarInvariants/object_region_65535",
+  "variant/codec_invariants_test.go::TestCodecGrammarInvariants/object_unsorted_input",
+  "variant/codec_invariants_test.go::TestCodecGrammarInvariants/object_255",
+  "variant/codec_invariants_test.go::TestCodecGrammarInvariants/object_256",
+  "variant/codec_invariants_test.go::TestCodecGrammarInvariants/object_region_256",
+  "variant/codec_invariants_test.go::TestCodecGrammarInvariants/metadata_region_65535",
+  "variant/codec_invariants_test.go::TestCodecGrammarInvariants/object_region_65536",
+  "variant/codec_invariants_test.go::TestCodecGrammarInvariants/metadata_region_65536",
+  "variant/codec_invariants_test.go::TestCodecGrammarInvariants/nested",
+  "variant/codec_invariants_test.go::TestCodecGrammarInvariants/object_field_ids_2byte",
+  "variant/codec_invariants_test.go::TestCodecGrammarInvariants/metadata_region_256",
+  "variant/codec_invariants_test.go::TestCodecGrammarInvariants/null",
+  "variant/codec_invariants_test.go::TestCodecGrammarInvariants/timestamp_nanos",
+  "variant/codec_invariants_test.go::TestCodecGrammarInvariants/timestamp_ntz_ns",
+  "variant/codec_invariants_test.go::TestCodecGrammarInvariants/binary_empty",
+  "variant/decoding_test.go::TestDecodeMetadataRejectsCorruptSizes",
+  "variant/decoding_test.go::TestDecodeRejectsCorruptSizes/object_element_count_exceeds_input",
+  "variant/decoding_test.go::TestDecodeRejectsCorruptSizes/array_element_count_exceeds_input",
+  "variant/decoding_test.go::TestDecodeRejectsCorruptSizes/duplicate_object_field_names",
+  "variant/decoding_test.go::TestDecodeRejectsCorruptSizes/duplicate_object_field_names_out_of_order",
+  "variant/decoding_test.go::TestDecodeRejectsInvalidUTF8/short_string",
+  "variant/decoding_test.go::TestDecodeRejectsInvalidUTF8/string_primitive",
+  "variant/decoding_test.go::TestDecodeRejectsInvalidUTF8/metadata_dictionary_entry",
+  "variant/marshal_test.go::TestMarshalTimeTime/microsecond_precision",
+  "variant/marshal_test.go::TestMarshalTimeTime/nanosecond_precision",
+  "variant/marshal_test.go::TestMarshalTimeTime/non-UTC_zone_keeps_the_instant",
+  "variant/spec_conformance_test.go::TestSpecConformanceDecode/object_primitive",
+  "variant/spec_conformance_test.go::TestSpecConformanceDecode/array_nested",
+  "variant/spec_conformance_test.go::TestSpecConformanceDecode/primitive_timestamp_nanos",
+  "variant/spec_conformance_test.go::TestSpecConformanceDecode/primitive_timestampntz_nanos",
+  "variant/spec_conformance_test.go::TestSpecConformanceDecode/object_nested",
+  "variant/spec_conformance_test.go::TestSpecConformanceRoundTrip/object_primitive",
+  "variant/spec_conformance_test.go::TestSpecConformanceRoundTrip/primitive_timestamp_nanos",
+  "variant/spec_conformance_test.go::TestSpecConformanceRoundTrip/array_nested",
+  "variant/spec_conformance_test.go::TestSpecConformanceRoundTrip/primitive_timestampntz_nanos",
+  "variant/spec_conformance_test.go::TestSpecConformanceRoundTrip/object_nested",
+  "variant/spec_conformance_test.go::TestSpecConformanceRoundTrip/short_string",
+]
+p2p_tests = [
+  "variant_test.go::TestVariantWriteRead",
+  "variant_test.go::TestShreddedVariantPrimitive",
+  "variant_test.go::TestShreddedVariantInt",
+  "variant_test.go::TestShreddedVariantObject",
+  "variant_test.go::TestShreddedVariantTypeMismatchFallback",
+  "variant_test.go::TestVariantSchemaEvolution",
+  "variant_test.go::TestVariantRawStructPassthrough",
+  "variant_test.go::TestShreddedVariantNestedObjectFallback",
+  "variant_test.go::TestShreddedVariantBinaryTypedValue",
+  "variant_test.go::TestShreddedVariantObjectWithListField",
+  "variant_test.go::TestShreddedVariantStringVsBinaryShredding",
+  "variant_test.go::TestShreddedVariantUUID",
+  "variant_test.go::TestShreddedVariantRawStructFallbackRead",
+  "variant_test.go::TestVariantSetNonAssignableTarget",
+  "variant_test.go::TestVariantSchemaTag",
+  "bloom/bloom_test.go::TestFasthash",
+  "bloom/block_test.go::TestBlock",
+  "bloom/filter_test.go::TestSplitBlockFilter",
+  "bloom/filter_test.go::TestSplitBlockFilterBug1",
+]

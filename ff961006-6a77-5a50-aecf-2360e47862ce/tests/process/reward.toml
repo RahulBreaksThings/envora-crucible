@@ -1,0 +1,3 @@
+[[reward]]
+aggregation = "weighted-mean"
+weights = { judge = 0.5, test_output = 0.5 }

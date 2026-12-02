@@ -1,0 +1,116 @@
+diff -ruN /opt/pristine/workspace/doctl/commands/agent_triggers.go ./commands/agent_triggers.go
+--- /opt/pristine/workspace/doctl/commands/agent_triggers.go	2026-10-25 09:41:45.000000000 +0000
++++ ./commands/agent_triggers.go	2026-10-28 11:11:02.000000000 +0000
+@@ -138,6 +138,14 @@
+ 		Writer, agentPrettyErrors(),
+ 		displayerType(&displayers.HostedAgentTriggerExecution{}))
+ 
++	cmdCancelExec := CmdBuilder(cmd, RunAgentTriggersCancelExecution, "cancel-execution <trigger-id> <execution-id>",
++		"Cancel a running trigger execution",
++		agentsTriggersCancelExecutionHelpMD,
++		Writer, agentPrettyErrors(),
++		displayerType(&displayers.HostedAgentTriggerExecution{}))
++	AddBoolFlag(cmdCancelExec, doctl.ArgForce, doctl.ArgShortForce, false, "Cancel even if the execution has not started a run yet")
++	cmdCancelExec.Example = `doctl harness-runtime triggers cancel-execution TRIGGER_ID EXECUTION_ID --force`
++
+ 	CmdBuilder(cmd, RunAgentTriggersGetBySession, "get-by-session <session-id>",
+ 		"Look up the trigger for a session",
+ 		agentsTriggersGetBySessionHelpMD,
+@@ -408,6 +416,30 @@
+ 	if err != nil {
+ 		return err
+ 	}
++	if agentStructuredOutput(c) {
++		return c.Display(&displayers.HostedAgentTriggerExecution{Executions: []do.HostedAgentTriggerExecution{*e}, Single: true})
++	}
++	stylingEnabled = detectStyling()
++	printTriggerExecutionCard(c.Out, e)
++	return nil
++}
++
++// RunAgentTriggersCancelExecution ends a running execution of a trigger.
++func RunAgentTriggersCancelExecution(c *CmdConfig) error {
++	if len(c.Args) < 2 {
++		return doctl.NewMissingArgsErr(c.NS)
++	}
++	if len(c.Args) > 2 {
++		return doctl.NewTooManyArgsErr(c.NS)
++	}
++	force, err := c.Doit.GetBool(c.NS, doctl.ArgForce)
++	if err != nil {
++		return err
++	}
++	e, err := c.HostedAgentTriggers().CancelExecution(c.Args[0], c.Args[1], force)
++	if err != nil {
++		return err
++	}
+ 	if agentStructuredOutput(c) {
+ 		return c.Display(&displayers.HostedAgentTriggerExecution{Executions: []do.HostedAgentTriggerExecution{*e}, Single: true})
+ 	}
+diff -ruN /opt/pristine/workspace/doctl/commands/agents_help.go ./commands/agents_help.go
+--- /opt/pristine/workspace/doctl/commands/agents_help.go	2026-10-25 09:41:45.000000000 +0000
++++ ./commands/agents_help.go	2026-10-28 11:11:10.000000000 +0000
+@@ -321,6 +321,8 @@
+ 
+ const agentsTriggersGetExecutionHelpMD = `Print one trigger execution, including payload and output when available.`
+ 
++const agentsTriggersCancelExecutionHelpMD = `Cancel one execution of a trigger. The execution is failed and the trigger's in-flight slot is freed: a fresh-mode session is destroyed, a reuse-mode session is paused. Cancelling an execution that is not running succeeds without changing anything. An execution that has not started its run yet is refused; pass ` + "`--force`" + ` to cancel it anyway.`
++
+ const agentsTriggersGetBySessionHelpMD = `Find the trigger that created or binds a session.`
+ 
+ const agentsTriggersListReusableHelpMD = `List paused sessions available for reuse triggers.`
+diff -ruN /opt/pristine/workspace/doctl/do/agent_triggers.go ./do/agent_triggers.go
+--- /opt/pristine/workspace/doctl/do/agent_triggers.go	2026-10-25 09:41:46.000000000 +0000
++++ ./do/agent_triggers.go	2026-10-28 11:10:49.000000000 +0000
+@@ -69,6 +69,7 @@
+ 	RotateSecret(triggerID string, gracePeriodSeconds *int) (*HostedAgentTriggerRotateSecretResult, error)
+ 	ListExecutions(triggerID string, opt *godo.HostedAgentTriggerExecutionListOptions) ([]HostedAgentTriggerExecution, string, error)
+ 	GetExecution(triggerID, executionID string) (*HostedAgentTriggerExecution, error)
++	CancelExecution(triggerID, executionID string, force bool) (*HostedAgentTriggerExecution, error)
+ 	GetBySession(sessionID string) (*HostedAgentTrigger, error)
+ 	ListReusableSessions(*godo.HostedAgentReusableSessionListOptions) ([]HostedAgentReusableSession, string, error)
+ 	ListWebhookProviders() ([]HostedAgentWebhookProvider, error)
+@@ -177,6 +178,18 @@
+ 	if err != nil {
+ 		return nil, err
+ 	}
++	return &HostedAgentTriggerExecution{HostedAgentTriggerExecution: e}, nil
++}
++
++// CancelExecution ends one execution of a trigger. force asks the API to
++// cancel an execution that has not started a run yet, which it otherwise
++// refuses.
++func (s *hostedAgentTriggersService) CancelExecution(triggerID, executionID string, force bool) (*HostedAgentTriggerExecution, error) {
++	opt := &godo.HostedAgentTriggerCancelExecutionOptions{Force: force}
++	e, _, err := s.svc.Cancel(context.TODO(), triggerID, executionID, opt)
++	if err != nil {
++		return nil, err
++	}
+ 	return &HostedAgentTriggerExecution{HostedAgentTriggerExecution: e}, nil
+ }
+ 
+diff -ruN /opt/pristine/workspace/doctl/do/mocks/HostedAgentTriggersService.go ./do/mocks/HostedAgentTriggersService.go
+--- /opt/pristine/workspace/doctl/do/mocks/HostedAgentTriggersService.go	2026-10-25 09:41:46.000000000 +0000
++++ ./do/mocks/HostedAgentTriggersService.go	2026-10-28 11:11:16.000000000 +0000
+@@ -41,6 +41,21 @@
+ 	return m.recorder
+ }
+ 
++// CancelExecution mocks base method.
++func (m *MockHostedAgentTriggersService) CancelExecution(triggerID, executionID string, force bool) (*do.HostedAgentTriggerExecution, error) {
++	m.ctrl.T.Helper()
++	ret := m.ctrl.Call(m, "CancelExecution", triggerID, executionID, force)
++	ret0, _ := ret[0].(*do.HostedAgentTriggerExecution)
++	ret1, _ := ret[1].(error)
++	return ret0, ret1
++}
++
++// CancelExecution indicates an expected call of CancelExecution.
++func (mr *MockHostedAgentTriggersServiceMockRecorder) CancelExecution(triggerID, executionID, force any) *gomock.Call {
++	mr.mock.ctrl.T.Helper()
++	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CancelExecution", reflect.TypeOf((*MockHostedAgentTriggersService)(nil).CancelExecution), triggerID, executionID, force)
++}
++
+ // Create mocks base method.
+ func (m *MockHostedAgentTriggersService) Create(arg0 *godo.HostedAgentTriggerCreateRequest) (*do.HostedAgentTriggerCreateResult, error) {
+ 	m.ctrl.T.Helper()

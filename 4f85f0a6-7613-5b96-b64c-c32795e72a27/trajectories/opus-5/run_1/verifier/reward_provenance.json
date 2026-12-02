@@ -1,0 +1,7 @@
+{
+  "reward": 0.8,
+  "reward_written_by": "grader",
+  "component": "council-reconcile",
+  "checked_against": "outcome.json declared-test counts",
+  "evidence_ceiling": 0.8
+}

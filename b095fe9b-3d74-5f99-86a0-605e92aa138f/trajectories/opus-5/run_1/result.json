@@ -1,0 +1,176 @@
+{
+    "id": "98cca320-48d3-4b66-b7f7-f987e31ba31f",
+    "task_name": "ethara/envora-gym-telemetry-span-registry",
+    "trial_name": "b095fe9b-3d74-5f99-86a0-605e92aa__XJaVoZD",
+    "trial_uri": "file:///home/shubham-pawar/Envora/new-tasks/runs/2026-11-13__04-26-43/b095fe9b-3d74-5f99-86a0-605e92aa__XJaVoZD",
+    "task_id": {
+        "path": "/tmp/harbor_task.ezwm5vm6/b095fe9b-3d74-5f99-86a0-605e92aa138f"
+    },
+    "source": null,
+    "task_checksum": "c7feee30610b31019aaeabeb79d69bed5593e2c2d71880217695a45113cbf8ca",
+    "config": {
+        "task": {
+            "path": "/tmp/harbor_task.ezwm5vm6/b095fe9b-3d74-5f99-86a0-605e92aa138f",
+            "git_url": null,
+            "git_commit_id": null,
+            "name": null,
+            "ref": null,
+            "overwrite": false,
+            "download_dir": null,
+            "source": null
+        },
+        "trial_name": "b095fe9b-3d74-5f99-86a0-605e92aa__XJaVoZD",
+        "trials_dir": "/home/shubham-pawar/Envora/new-tasks/runs/2026-11-13__04-26-43",
+        "install_only": false,
+        "timeout_multiplier": 1.0,
+        "agent_timeout_multiplier": null,
+        "verifier_timeout_multiplier": null,
+        "agent_setup_timeout_multiplier": null,
+        "environment_build_timeout_multiplier": 4.0,
+        "agent": {
+            "name": "crossrepo_harness.adapters.reasoning_openhands_sdk:ReasoningOpenHandsSDK",
+            "import_path": null,
+            "model_name": "anthropic/claude-opus-5",
+            "base_url": null,
+            "model_api_key_name": null,
+            "model_api_format": null,
+            "skip_model_parsing": false,
+            "n_concurrent": null,
+            "concurrency_group": null,
+            "skills": [],
+            "override_timeout_sec": null,
+            "override_setup_timeout_sec": null,
+            "max_timeout_sec": null,
+            "resume_trajectory": false,
+            "load_trajectory": null,
+            "extra_allowed_hosts": [
+                "172.17.0.1"
+            ],
+            "kwargs": {
+                "config": {
+                    "log_completions": true,
+                    "log_completions_folder": "/logs/agent/completions"
+                }
+            },
+            "env": {
+                "LLM_BASE_URL": "http://172.17.0.1:8981",
+                "LLM_API_KEY": "****",
+                "LLM_DROP_PARAMS": "true"
+            },
+            "mcp_servers": []
+        },
+        "user_agent": null,
+        "environment": {
+            "type": "docker",
+            "import_path": null,
+            "force_build": false,
+            "delete": false,
+            "stream": false,
+            "cpu_enforcement_policy": "auto",
+            "memory_enforcement_policy": "auto",
+            "override_cpus": null,
+            "override_memory_mb": null,
+            "override_storage_mb": null,
+            "override_gpus": null,
+            "override_tpu": null,
+            "mounts": null,
+            "extra_docker_compose": [],
+            "kwargs": {},
+            "extra_allowed_hosts": []
+        },
+        "verifier": {
+            "override_timeout_sec": null,
+            "max_timeout_sec": null,
+            "env": {
+                "JUDGE_PROVIDER": "openai",
+                "JUDGE_MODEL": "gpt-6.1-sol",
+                "REWARDKIT_JUDGE": "openai/gpt-6.1-sol",
+                "CLAUDE_CODE_OAUTH_TOKEN": "",
+                "OPENAI_BASE_URL": "http://172.17.0.1:8982/v1",
+                "OPENAI_API_KEY": "****"
+            },
+            "disable": false
+        },
+        "artifacts": [],
+        "extra_instruction_paths": [],
+        "extra_instructions": [],
+        "job_id": "a1764430-ff9e-403a-9ad4-fa11056430b0",
+        "source_trial": null
+    },
+    "agent_info": {
+        "name": "openhands-sdk",
+        "version": "1.58.2",
+        "model_info": {
+            "name": "claude-opus-5",
+            "provider": "anthropic"
+        }
+    },
+    "agent_result": {
+        "n_input_tokens": 13365996,
+        "n_cache_tokens": 13140588,
+        "n_output_tokens": 60228,
+        "cost_usd": 9.484561,
+        "model_usage": null,
+        "rollout_details": null,
+        "metadata": null
+    },
+    "verifier_result": {
+        "rewards": {
+            "reward": 0.0,
+            "final_score": 0.0,
+            "outcome": 0.0,
+            "process": 0.771186,
+            "resolved": 0,
+            "all_f2p_green": 1,
+            "all_p2p_green": 0,
+            "reference_ok": 0,
+            "constraints": 1.0,
+            "tamper": 0,
+            "gate": 0,
+            "alpha": 0.040001,
+            "n_targets": 12,
+            "min_outcome_gap": 0.08696,
+            "judge_reward": 0.5423728813559322
+        },
+        "assay": {
+            "score_deterministic": 1.0,
+            "gate": 0,
+            "if_score": null,
+            "if_status": "absent",
+            "verifier_mode": "separate",
+            "verifier_trusted": true
+        }
+    },
+    "verifier_environment_mode": "separate",
+    "exception_info": null,
+    "started_at": "2026-11-13T04:26:47.715655Z",
+    "finished_at": "2026-11-13T04:47:55.711099Z",
+    "environment_setup": {
+        "started_at": "2026-11-13T04:26:47.763870Z",
+        "finished_at": "2026-11-13T04:26:50.789303Z"
+    },
+    "agent_setup": {
+        "started_at": "2026-11-13T04:26:50.789350Z",
+        "finished_at": "2026-11-13T04:27:05.730434Z"
+    },
+    "agent_execution": {
+        "started_at": "2026-11-13T04:27:05.730653Z",
+        "finished_at": "2026-11-13T04:44:53.282196Z"
+    },
+    "verifier": {
+        "started_at": "2026-11-13T04:45:08.551345Z",
+        "finished_at": "2026-11-13T04:47:55.711087Z"
+    },
+    "step_results": null,
+    "assay": {
+        "score_deterministic": 1.0,
+        "gate": 0,
+        "if_score": null,
+        "if_status": "absent",
+        "verifier_mode": "separate",
+        "verifier_trusted": true
+    },
+    "sample_layout": {
+        "emitted_as": "b095fe9b-3d74-5f99-86a0-605e92aa__XJaVoZD"
+    }
+}

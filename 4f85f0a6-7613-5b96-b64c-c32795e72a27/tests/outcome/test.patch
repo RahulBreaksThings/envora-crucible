@@ -1,0 +1,491 @@
+diff --git a/vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcClientTest.java b/vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcClientTest.java
+index baef55063..75feea525 100644
+--- a/vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcClientTest.java
++++ b/vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcClientTest.java
+@@ -8,14 +8,11 @@
+ import io.vertx.grpc.client.InvalidStatusException;
+ import io.vertx.grpc.common.GrpcReadStream;
+ import io.vertx.grpc.common.GrpcStatus;
+-import io.vertx.grpc.common.ServiceMethod;
+ import io.vertx.grpc.common.WireFormat;
+ import io.vertx.grpc.eventbus.EventBusGrpcClient;
+ import io.vertx.grpc.eventbus.impl.EventBusHeaders;
+-import io.vertx.tests.common.GrpcTestBase;
+ import io.vertx.tests.common.grpc.Reply;
+ import io.vertx.tests.common.grpc.Request;
+-import io.vertx.tests.common.grpc.TestConstants;
+ import org.junit.Before;
+ import org.junit.Test;
+ 
+@@ -25,16 +22,7 @@
+ import static org.junit.Assert.assertEquals;
+ import static org.junit.Assert.fail;
+ 
+-public class EventBusGrpcClientTest extends GrpcTestBase {
+-
+-  private static final ServiceMethod<Reply, Request> UNARY = ServiceMethod.client(
+-    TestConstants.TEST_SERVICE,
+-    "Unary",
+-    false,
+-    false,
+-    TestConstants.REQUEST_ENC,
+-    TestConstants.REPLY_DEC
+-  );
++public class EventBusGrpcClientTest extends EventBusGrpcTestBase {
+ 
+   private EventBusGrpcClient client;
+ 
+@@ -46,7 +34,7 @@ public void setUp(TestContext should) {
+ 
+   @Test
+   public void testRequestReplyProtobuf(TestContext testContext) throws Exception {
+-    vertx.eventBus().<Buffer> consumer(UNARY.serviceName().fullyQualifiedName(), msg -> {
++    vertx.eventBus().<Buffer> consumer(UNARY_CLIENT.serviceName().fullyQualifiedName(), msg -> {
+       testContext.assertEquals("Unary", msg.headers().get("action"));
+       testContext.assertEquals(WireFormat.PROTOBUF.name(), msg.headers().get("grpc-wire-format"));
+       try {
+@@ -58,7 +46,7 @@ public void testRequestReplyProtobuf(TestContext testContext) throws Exception {
+       }
+     });
+ 
+-    Reply reply = client.request(UNARY)
++    Reply reply = client.request(UNARY_CLIENT)
+       .compose(request -> {
+         request.end(Request.newBuilder().setName("Julien").build());
+         return request.response();
+@@ -71,14 +59,14 @@ public void testRequestReplyProtobuf(TestContext testContext) throws Exception {
+ 
+   @Test
+   public void testRequestReplyJson(TestContext testContext) throws TimeoutException {
+-    vertx.eventBus().<JsonObject> consumer(UNARY.serviceName().fullyQualifiedName(), msg -> {
++    vertx.eventBus().<JsonObject> consumer(UNARY_CLIENT.serviceName().fullyQualifiedName(), msg -> {
+       testContext.assertEquals("Unary", msg.headers().get("action"));
+       testContext.assertEquals(WireFormat.JSON.name(), msg.headers().get("grpc-wire-format"));
+       String name = msg.body().getString("name");
+       msg.reply(new JsonObject().put("message", "Hello " + name));
+     });
+ 
+-    Reply reply = client.request(UNARY)
++    Reply reply = client.request(UNARY_CLIENT)
+       .compose(request -> {
+         request.format(WireFormat.JSON);
+         request.end(Request.newBuilder().setName("Julien").build());
+@@ -92,7 +80,7 @@ public void testRequestReplyJson(TestContext testContext) throws TimeoutExceptio
+ 
+   @Test
+   public void testRequestReplyWithDelay() throws Exception {
+-    vertx.eventBus().<Buffer> consumer(UNARY.serviceName().fullyQualifiedName(), msg -> vertx.setTimer(50, id -> {
++    vertx.eventBus().<Buffer> consumer(UNARY_CLIENT.serviceName().fullyQualifiedName(), msg -> vertx.setTimer(50, id -> {
+       try {
+         Request request = Request.parseFrom(msg.body().getBytes());
+         Reply reply = Reply.newBuilder().setMessage("Delayed " + request.getName()).build();
+@@ -102,7 +90,7 @@ public void testRequestReplyWithDelay() throws Exception {
+       }
+     }));
+ 
+-    Reply reply = client.request(UNARY)
++    Reply reply = client.request(UNARY_CLIENT)
+       .compose(request -> {
+         request.end(Request.newBuilder().setName("Julien").build());
+         return request.response();
+@@ -116,7 +104,7 @@ public void testRequestReplyWithDelay() throws Exception {
+   @Test
+   public void testNoHandler() throws TimeoutException {
+     try {
+-      client.request(UNARY)
++      client.request(UNARY_CLIENT)
+         .compose(request -> {
+           request.end(Request.newBuilder().setName("Julien").build());
+           return request.response();
+@@ -131,10 +119,10 @@ public void testNoHandler() throws TimeoutException {
+ 
+   @Test
+   public void testConsumerFailureUnmappedCode() throws TimeoutException {
+-    vertx.eventBus().<Buffer> consumer(UNARY.serviceName().fullyQualifiedName(), msg -> msg.fail(500, "Service error"));
++    vertx.eventBus().<Buffer> consumer(UNARY_CLIENT.serviceName().fullyQualifiedName(), msg -> msg.fail(500, "Service error"));
+ 
+     try {
+-      client.request(UNARY)
++      client.request(UNARY_CLIENT)
+         .compose(request -> {
+           request.end(Request.newBuilder().setName("Julien").build());
+           return request.response();
+@@ -154,12 +142,12 @@ public void testConsumerFailureGrpcStatusCodeMapping() throws TimeoutException {
+         continue;
+       }
+ 
+-      MessageConsumer<Buffer> consumer = vertx.eventBus().consumer(UNARY.serviceName().fullyQualifiedName(), msg -> msg.fail(status.code, status.name()));
++      MessageConsumer<Buffer> consumer = vertx.eventBus().consumer(UNARY_CLIENT.serviceName().fullyQualifiedName(), msg -> msg.fail(status.code, status.name()));
+ 
+       consumer.completion().await(10, TimeUnit.SECONDS);
+ 
+       try {
+-        client.request(UNARY)
++        client.request(UNARY_CLIENT)
+           .compose(request -> {
+             request.end(Request.newBuilder().setName("Julien").build());
+             return request.response();
+@@ -177,7 +165,7 @@ public void testConsumerFailureGrpcStatusCodeMapping() throws TimeoutException {
+ 
+   @Test
+   public void testRequestHeaders(TestContext testContext) throws Exception {
+-    vertx.eventBus().<Buffer> consumer(UNARY.serviceName().fullyQualifiedName(), msg -> {
++    vertx.eventBus().<Buffer> consumer(UNARY_CLIENT.serviceName().fullyQualifiedName(), msg -> {
+       String customHeader = msg.headers().get(EventBusHeaders.HEADER_PREFIX + "x-custom");
+       Reply reply = Reply.newBuilder().setMessage("Header: " + customHeader).build();
+       msg.reply(Buffer.buffer(reply.toByteArray()), new DeliveryOptions()
+@@ -186,7 +174,7 @@ public void testRequestHeaders(TestContext testContext) throws Exception {
+       );
+     });
+ 
+-    Reply reply = client.request(UNARY)
++    Reply reply = client.request(UNARY_CLIENT)
+       .compose(request -> {
+         request.headers().add("x-custom", "request_header_value");
+         request.end(Request.newBuilder().setName("Julien").build());
+@@ -208,12 +196,12 @@ public void testRequestHeaders(TestContext testContext) throws Exception {
+ 
+   @Test
+   public void testDeadlineExceeded() throws TimeoutException {
+-    vertx.eventBus().<Buffer> consumer(UNARY.serviceName().fullyQualifiedName(), msg -> {
++    vertx.eventBus().<Buffer> consumer(UNARY_CLIENT.serviceName().fullyQualifiedName(), msg -> {
+       // do nothing
+     });
+ 
+     try {
+-      client.request(UNARY)
++      client.request(UNARY_CLIENT)
+         .compose(request -> {
+           request.timeout(1, TimeUnit.SECONDS);
+           request.end(Request.newBuilder().setName("Julien").build());
+diff --git a/vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcContestTest.java b/vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcContestTest.java
+new file mode 100644
+index 000000000..62ceba4ce
+--- /dev/null
++++ b/vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcContestTest.java
+@@ -0,0 +1,106 @@
++package io.vertx.tests.eventbus;
++
++import io.vertx.core.*;
++import io.vertx.core.internal.VertxInternal;
++import io.vertx.ext.unit.Async;
++import io.vertx.ext.unit.TestContext;
++import io.vertx.grpc.client.GrpcClientRequest;
++import io.vertx.grpc.common.ServiceMethod;
++import io.vertx.grpc.eventbus.EventBusGrpcClient;
++import io.vertx.grpc.eventbus.EventBusGrpcServer;
++import io.vertx.grpc.server.GrpcServerRequest;
++import io.vertx.tests.common.grpc.Reply;
++import io.vertx.tests.common.grpc.Request;
++import org.junit.Test;
++
++public class EventBusGrpcContestTest extends EventBusGrpcTestBase {
++
++  Context serverContext;
++  Context clientContext;
++  EventBusGrpcServer server;
++  EventBusGrpcClient client;
++
++  @Test
++  public void testEventLoopUnary(TestContext should) {
++    test(should, ThreadingModel.EVENT_LOOP, UNARY_SERVER, UNARY_CLIENT);
++  }
++
++  @Test
++  public void testEventLoopBidi(TestContext should) {
++    test(should, ThreadingModel.EVENT_LOOP, PIPE_SERVER, PIPE_CLIENT);
++  }
++
++  @Test
++  public void testWorkerUnary(TestContext should) {
++    test(should, ThreadingModel.WORKER, UNARY_SERVER, UNARY_CLIENT);
++  }
++
++  @Test
++  public void testWorkerBidi(TestContext should) {
++    test(should, ThreadingModel.WORKER, PIPE_SERVER, PIPE_CLIENT);
++  }
++
++  public void test(TestContext should,
++                   ThreadingModel threadingModel,
++                   ServiceMethod<Request, Reply> serverMethod,
++                   ServiceMethod<Reply, Request> clientMethod) {
++
++    clientContext = ((VertxInternal)vertx).createContext(threadingModel);
++    serverContext = ((VertxInternal)vertx).createContext(threadingModel);
++    Async async1 = should.async(2);
++    clientContext.runOnContext(v -> {
++      EventBusGrpcClient.client(vertx).onComplete(should.asyncAssertSuccess(c -> {
++        client = c;
++        async1.countDown();
++      }));
++    });
++    serverContext.runOnContext(v -> {
++      EventBusGrpcServer.server(vertx).onComplete(should.asyncAssertSuccess(s -> {
++        server = s;
++        async1.countDown();
++      }));
++    });
++
++    async1.awaitSuccess(20_000);
++
++    Async async2 = should.async(2);
++
++    server.callHandler(serverMethod, new Handler<>() {
++      private Request message;
++      @Override
++      public void handle(GrpcServerRequest<Request, Reply> request) {
++        should.assertEquals(serverContext, Vertx.currentContext());
++        request.handler(msg -> {
++          should.assertEquals(serverContext, Vertx.currentContext());
++          message = msg;
++        });
++        request.endHandler(v -> {
++          should.assertEquals(serverContext, Vertx.currentContext());
++          request.response().end(Reply.newBuilder().setMessage("Hello " + message.getName()).build());
++        });
++      }
++    });
++
++    Context ctx = vertx.getOrCreateContext();
++    ctx.runOnContext(v -> {
++      Future<GrpcClientRequest<Request, Reply>> fut = client.request(clientMethod);
++      fut.onComplete(should.asyncAssertSuccess(request -> {
++        should.assertEquals(ctx, Vertx.currentContext());
++        request.response().onComplete(should.asyncAssertSuccess(response -> {
++          should.assertEquals(ctx, Vertx.currentContext());
++          response.handler(msg -> {
++            should.assertEquals(ctx, Vertx.currentContext());
++            async2.countDown();
++          });
++          response.endHandler(v2 -> {
++            should.assertEquals(ctx, Vertx.currentContext());
++            async2.countDown();
++          });
++        }));
++        request.end(Request.newBuilder().setName("Julien").build());
++      }));
++    });
++
++    async2.awaitSuccess();
++  }
++}
+diff --git a/vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcServerTest.java b/vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcServerTest.java
+index 6c4b6f9ee..26b189a70 100644
+--- a/vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcServerTest.java
++++ b/vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcServerTest.java
+@@ -14,7 +14,6 @@
+ import io.vertx.grpc.eventbus.impl.EventBusHeaders;
+ import io.vertx.grpc.server.GrpcServerResponse;
+ import io.vertx.grpc.server.StatusException;
+-import io.vertx.tests.common.GrpcTestBase;
+ import io.vertx.tests.common.grpc.Reply;
+ import io.vertx.tests.common.grpc.Request;
+ import io.vertx.tests.common.grpc.TestConstants;
+@@ -27,16 +26,7 @@
+ import static org.junit.Assert.assertEquals;
+ import static org.junit.Assert.fail;
+ 
+-public class EventBusGrpcServerTest extends GrpcTestBase {
+-
+-  private static final ServiceMethod<Request, Reply> UNARY = ServiceMethod.server(
+-    TestConstants.TEST_SERVICE,
+-    "Unary",
+-    false,
+-    false,
+-    TestConstants.REPLY_ENC,
+-    TestConstants.REQUEST_DEC
+-  );
++public class EventBusGrpcServerTest extends EventBusGrpcTestBase {
+ 
+   private static final String ADDRESS = TestConstants.TEST_SERVICE.fullyQualifiedName();
+ 
+@@ -50,7 +40,7 @@ public void setUp(TestContext should) {
+ 
+   @Test
+   public void testRequestReplyProtobuf() throws Exception {
+-    server.callHandler(UNARY, request -> request.handler(msg -> {
++    server.callHandler(UNARY_SERVER, request -> request.handler(msg -> {
+       Reply reply = Reply.newBuilder().setMessage("Hello " + msg.getName()).build();
+       request.response().end(reply);
+     }));
+@@ -68,7 +58,7 @@ public void testRequestReplyProtobuf() throws Exception {
+ 
+   @Test
+   public void testRequestReplyJson() throws Exception {
+-    server.callHandler(UNARY, request -> request.handler(msg -> {
++    server.callHandler(UNARY_SERVER, request -> request.handler(msg -> {
+       Reply reply = Reply.newBuilder().setMessage("Hello " + msg.getName()).build();
+       request.response().end(reply);
+     }));
+@@ -85,7 +75,7 @@ public void testRequestReplyJson() throws Exception {
+ 
+   @Test
+   public void testHandlerFailure() throws TimeoutException {
+-    server.callHandler(UNARY, request -> request.handler(msg -> request.response().fail(new StatusException(GrpcStatus.PERMISSION_DENIED, "Not allowed"))));
++    server.callHandler(UNARY_SERVER, request -> request.handler(msg -> request.response().fail(new StatusException(GrpcStatus.PERMISSION_DENIED, "Not allowed"))));
+ 
+     Buffer payload = Buffer.buffer(Request.newBuilder().setName("Julien").build().toByteArray());
+     DeliveryOptions opts = new DeliveryOptions()
+@@ -103,7 +93,7 @@ public void testHandlerFailure() throws TimeoutException {
+ 
+   @Test
+   public void testHandlerThrows() throws TimeoutException {
+-    server.callHandler(UNARY, request -> request.handler(msg -> {
++    server.callHandler(UNARY_SERVER, request -> request.handler(msg -> {
+       throw new RuntimeException("Unexpected error");
+     }));
+ 
+@@ -142,7 +132,7 @@ public void testUnimplementedMethod() throws TimeoutException {
+ 
+   @Test
+   public void testServerClose() throws Exception {
+-    server.callHandler(UNARY, request -> request.handler(msg -> {
++    server.callHandler(UNARY_SERVER, request -> request.handler(msg -> {
+       Reply reply = Reply.newBuilder().setMessage("Hello " + msg.getName()).build();
+       request.response().end(reply);
+     }));
+@@ -168,7 +158,7 @@ public void testServerClose() throws Exception {
+ 
+   @Test
+   public void testHeaders() throws Exception {
+-    server.callHandler(UNARY, request -> request.handler(msg -> {
++    server.callHandler(UNARY_SERVER, request -> request.handler(msg -> {
+       String customHeader = request.headers().get("x-custom");
+       Reply reply = Reply.newBuilder().setMessage("Header: " + customHeader).build();
+       GrpcServerResponse<Request, Reply> response = request.response();
+diff --git a/vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcStreamingTest.java b/vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcStreamingTest.java
+index 3b4cb94b3..4183a840c 100644
+--- a/vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcStreamingTest.java
++++ b/vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcStreamingTest.java
+@@ -18,7 +18,6 @@
+ import io.vertx.grpc.eventbus.EventBusGrpcServerOptions;
+ import io.vertx.grpc.eventbus.impl.EventBusHeaders;
+ import io.vertx.grpc.server.GrpcServerResponse;
+-import io.vertx.tests.common.GrpcTestBase;
+ import io.vertx.tests.common.grpc.*;
+ import org.junit.Before;
+ import org.junit.Test;
+@@ -40,24 +39,7 @@
+ import static org.junit.Assert.assertTrue;
+ import static org.junit.Assert.fail;
+ 
+-public class EventBusGrpcStreamingTest extends GrpcTestBase {
+-
+-  private static final ServiceMethod<Empty, Reply> SOURCE_SERVER =
+-    ServiceMethod.server(TestConstants.TEST_SERVICE, "Source", false, true, TestConstants.REPLY_ENC, TestConstants.EMPTY_DEC);
+-  private static final ServiceMethod<Request, Empty> SINK_SERVER =
+-    ServiceMethod.server(TestConstants.TEST_SERVICE, "Sink", true, false, TestConstants.EMPTY_ENC, TestConstants.REQUEST_DEC);
+-  private static final ServiceMethod<Request, Reply> PIPE_SERVER =
+-    ServiceMethod.server(TestConstants.TEST_SERVICE, "Pipe", true, true, TestConstants.REPLY_ENC, TestConstants.REQUEST_DEC);
+-
+-  private static final ServiceMethod<Reply, Empty> SOURCE_CLIENT =
+-    ServiceMethod.client(TestConstants.TEST_SERVICE, "Source", false, true, TestConstants.EMPTY_ENC, TestConstants.REPLY_DEC);
+-  private static final ServiceMethod<Empty, Request> SINK_CLIENT =
+-    ServiceMethod.client(TestConstants.TEST_SERVICE, "Sink", true, false, TestConstants.REQUEST_ENC, TestConstants.EMPTY_DEC);
+-  private static final ServiceMethod<Reply, Request> PIPE_CLIENT =
+-    ServiceMethod.client(TestConstants.TEST_SERVICE, "Pipe", true, true, TestConstants.REQUEST_ENC, TestConstants.REPLY_DEC);
+-
+-  private static final ServiceMethod<Reply, Empty> UNKNOWN_CLIENT =
+-    ServiceMethod.client(TestConstants.TEST_SERVICE, "Unknown", false, true, TestConstants.EMPTY_ENC, TestConstants.REPLY_DEC);
++public class EventBusGrpcStreamingTest extends EventBusGrpcTestBase {
+ 
+   private EventBusGrpcServer server;
+   private EventBusGrpcClient client;
+@@ -303,31 +285,39 @@ public void testServerStreamingBackpressure() throws Exception {
+   @Test
+   public void testQueuedWriteCompletesOnDrain() throws Exception {
+     AtomicBoolean stalled = new AtomicBoolean();
++    AtomicInteger written = new AtomicInteger();
++    AtomicInteger drains = new AtomicInteger();
+     Promise<Void> queued = Promise.promise();
+ 
+     server.callHandler(SOURCE_SERVER, request -> request.handler(empty -> {
+       GrpcServerResponse<Empty, Reply> response = request.response();
+-      int i = 0;
++      int cnt = 0;
+       while (!response.writeQueueFull()) {
+-        response.write(Reply.newBuilder().setMessage("m-" + i++).build());
++        response.write(Reply.newBuilder().setMessage("m-" + cnt++).build());
+       }
++      response.drainHandler(v -> drains.incrementAndGet());
+       Future<Void> write = response.write(Reply.newBuilder().setMessage("queued").build());
+       stalled.set(!write.isComplete());
++      written.set(1 + cnt);
+       write.onComplete(queued);
+       response.end();
+     }));
+ 
++
+     List<Reply> replies = client.request(SOURCE_CLIENT)
+       .compose(request -> {
++        Future<List<Reply>> res = request.response().compose(EventBusGrpcStreamingTest::collect);
+         request.end(Empty.getDefaultInstance());
+-        return request.response();
++        return res;
+       })
+-      .compose(EventBusGrpcStreamingTest::collect)
+       .await(20, TimeUnit.SECONDS);
+ 
++    assertTrue("Expected to have more than one message: " + written.get(), written.get() > 1);
++    assertEquals(written.get(), replies.size());
+     assertTrue("the write must not complete while the message sits behind a closed window", stalled.get());
+     queued.future().await(20, TimeUnit.SECONDS);
+     assertEquals("queued", replies.get(replies.size() - 1).getMessage());
++    assertEquals(1, drains.get());
+   }
+ 
+   @Test
+diff --git a/vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcTestBase.java b/vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcTestBase.java
+new file mode 100644
+index 000000000..76f3bee19
+--- /dev/null
++++ b/vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcTestBase.java
+@@ -0,0 +1,47 @@
++package io.vertx.tests.eventbus;
++
++import io.vertx.grpc.common.ServiceMethod;
++import io.vertx.tests.common.GrpcTestBase;
++import io.vertx.tests.common.grpc.Empty;
++import io.vertx.tests.common.grpc.Reply;
++import io.vertx.tests.common.grpc.Request;
++import io.vertx.tests.common.grpc.TestConstants;
++
++public abstract class EventBusGrpcTestBase extends GrpcTestBase {
++
++  static final ServiceMethod<Reply, Request> UNARY_CLIENT = ServiceMethod.client(
++    TestConstants.TEST_SERVICE,
++    "Unary",
++    false,
++    false,
++    TestConstants.REQUEST_ENC,
++    TestConstants.REPLY_DEC
++  );
++
++  static final ServiceMethod<Request, Reply> UNARY_SERVER = ServiceMethod.server(
++    TestConstants.TEST_SERVICE,
++    "Unary",
++    false,
++    false,
++    TestConstants.REPLY_ENC,
++    TestConstants.REQUEST_DEC
++  );
++
++  static final ServiceMethod<Empty, Reply> SOURCE_SERVER =
++    ServiceMethod.server(TestConstants.TEST_SERVICE, "Source", false, true, TestConstants.REPLY_ENC, TestConstants.EMPTY_DEC);
++  static final ServiceMethod<Request, Empty> SINK_SERVER =
++    ServiceMethod.server(TestConstants.TEST_SERVICE, "Sink", true, false, TestConstants.EMPTY_ENC, TestConstants.REQUEST_DEC);
++  static final ServiceMethod<Request, Reply> PIPE_SERVER =
++    ServiceMethod.server(TestConstants.TEST_SERVICE, "Pipe", true, true, TestConstants.REPLY_ENC, TestConstants.REQUEST_DEC);
++
++  static final ServiceMethod<Reply, Empty> SOURCE_CLIENT =
++    ServiceMethod.client(TestConstants.TEST_SERVICE, "Source", false, true, TestConstants.EMPTY_ENC, TestConstants.REPLY_DEC);
++  static final ServiceMethod<Empty, Request> SINK_CLIENT =
++    ServiceMethod.client(TestConstants.TEST_SERVICE, "Sink", true, false, TestConstants.REQUEST_ENC, TestConstants.EMPTY_DEC);
++  static final ServiceMethod<Reply, Request> PIPE_CLIENT =
++    ServiceMethod.client(TestConstants.TEST_SERVICE, "Pipe", true, true, TestConstants.REQUEST_ENC, TestConstants.REPLY_DEC);
++
++  static final ServiceMethod<Reply, Empty> UNKNOWN_CLIENT =
++    ServiceMethod.client(TestConstants.TEST_SERVICE, "Unknown", false, true, TestConstants.EMPTY_ENC, TestConstants.REPLY_DEC);
++
++}

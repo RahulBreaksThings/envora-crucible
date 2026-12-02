@@ -1,0 +1,147 @@
+schema_version = "1.4"
+
+[task]
+name = "ethara/envora-doctl-trigger-cancel-execution"
+project_id = "Envora-001"
+version = "1.0.0"
+
+[metadata]
+uuid = "7f500fcd-71b9-5629-975a-565311e8ff42"
+difficulty = "expert"
+authors = [
+    { name = "gourav.singh@ethara.ai" },
+    { name = "rahul.yadav@ethara.ai" },
+]
+tags = [
+  "crossrepo",
+  "go",
+  "source-level",
+  "digitalocean",
+  "godo",
+  "read-across-edit-one",
+]
+supported_platforms = [
+  "linux/amd64",
+  "linux/arm64",
+]
+
+[metadata.provenance]
+target_repo = "digitalocean/doctl"
+external_repo = "digitalocean/godo"
+base_commit = "048b0c571dc51905f88b3ae3122172bfdbf66b71"
+pr_url = "https://github.com/digitalocean/doctl/pull/1995"
+
+[[repos]]
+name = "godo"
+url = "https://github.com/digitalocean/godo.git"
+commit = "187a35d4a8036a4f097af30d3addca6311b8a406"
+path = "/workspace/godo"
+editable_install = false
+install_order = 0
+sanitize_history = true
+
+[[repos]]
+name = "doctl"
+url = "https://github.com/digitalocean/doctl.git"
+commit = "048b0c571dc51905f88b3ae3122172bfdbf66b71"
+path = "/workspace/doctl"
+editable_install = true
+install_order = 1
+sanitize_history = true
+
+[environment]
+force_build = true
+docker_image = "426628337772.dkr.ecr.ap-south-1.amazonaws.com/envora:7f500fcd-env-ma2@sha256:0cff003320d8fc7c75515d16c8a844e1a11e847d02d2e48b5f85d8296a40c470"
+resolved_image_digest = "sha256:0cff003320d8fc7c75515d16c8a844e1a11e847d02d2e48b5f85d8296a40c470"
+cpus = 4
+memory_mb = 8192
+storage_mb = 20480
+environment_form = "environment/Dockerfile"
+network_mode = "public"
+build_timeout_sec = 3600.0
+
+[agent]
+timeout_sec = 10800.0
+turn_budget = 600
+max_turns = 600
+network_mode = "allowlist"
+allowed_hosts = [ "192.168.64.1",]
+
+[verifier]
+timeout_sec = 2700.0
+environment_mode = "separate"
+network_mode = "allowlist"
+allowed_hosts = [ "api.anthropic.com", "api.openai.com",]
+
+[[verifier.collect]]
+command = "tar -C / -czf /tmp/agent_workspace.tgz workspace"
+service = "main"
+timeout_sec = 600.0
+
+[[artifacts]]
+source = "/tmp/agent_workspace.tgz"
+destination = "agent_workspace.tgz"
+
+[[artifacts]]
+source = "/logs/agent/trajectory.json"
+destination = "trajectory.json"
+
+[verifier.env]
+ANTHROPIC_API_KEY = "${ANTHROPIC_API_KEY:-}"
+ANTHROPIC_BASE_URL = "${ANTHROPIC_BASE_URL:-}"
+OPENAI_API_KEY = "${OPENAI_API_KEY:-}"
+OPENAI_BASE_URL = "${OPENAI_BASE_URL:-}"
+REWARDKIT_JUDGE = "${REWARDKIT_JUDGE:-}"
+REWARDKIT_REASONING_EFFORT = "${REWARDKIT_REASONING_EFFORT:-}"
+CLAUDE_CODE_OAUTH_TOKEN = "${CLAUDE_CODE_OAUTH_TOKEN:-}"
+
+[verifier.environment]
+force_build = true
+docker_image = "426628337772.dkr.ecr.ap-south-1.amazonaws.com/envora:7f500fcd-verifier-ma2@sha256:ebee9463296c3d4422cafe8e8deb1d4d3f3a3734f4325429859bf8f626eb0f1b"
+resolved_image_digest = "sha256:ebee9463296c3d4422cafe8e8deb1d4d3f3a3734f4325429859bf8f626eb0f1b"
+network_mode = "allowlist"
+allowed_hosts = [ "api.anthropic.com", "api.openai.com",]
+build_timeout_sec = 3600.0
+os = "linux"
+cpus = 4
+memory_mb = 8192
+storage_mb = 20480
+
+[verifier.site_runtime]
+version = "3.1.0"
+capabilities = []
+
+[verifier.f2p_p2p]
+per_repo = true
+
+[[verifier.f2p_p2p.repo_tests]]
+repo = "doctl"
+test_patch = "tests/outcome/test.patch"
+f2p_tests = [
+  "commands/agent_triggers_test.go::TestAgentTriggersCommand",
+  "commands/agent_triggers_test.go::TestAgentTriggersGetExecution_TextMode",
+  "commands/agent_triggers_test.go::TestAgentTriggersCancelExecution_JSONMode",
+  "commands/agent_triggers_test.go::TestAgentTriggersCancelExecution_TextMode",
+  "commands/agent_triggers_test.go::TestAgentTriggersCancelExecution_Force",
+]
+p2p_tests = [
+  "commands/agent_triggers_test.go::TestAgentTriggersList",
+  "commands/agent_triggers_test.go::TestAgentTriggersCreateWebhook",
+  "commands/agent_triggers_test.go::TestAgentTriggersCreate_FromConfigCopiesManifest",
+  "commands/agent_triggers_test.go::TestAgentTriggersCreate_FromConfigByName",
+  "commands/agent_triggers_test.go::TestAgentTriggersCreate_SpecAndFromConfigMutuallyExclusive",
+  "commands/agent_triggers_test.go::TestAgentTriggersCreate_FreshRequiresSpecOrConfig",
+  "commands/agent_triggers_test.go::TestAgentTriggersCreate_SecretWithoutTemplateIsRejected",
+  "commands/agent_triggers_test.go::TestAgentTriggersCreateCronSlack",
+  "commands/agent_triggers_test.go::TestAgentTriggersGetUpdatePauseDelete",
+  "commands/agent_triggers_test.go::TestAgentTriggersRotateSecretAndExecutions",
+  "commands/agent_triggers_test.go::TestAgentTriggersProvidersReusableBySession",
+  "commands/agent_triggers_test.go::TestAgentTriggersCreateWebhook_JSONMode",
+  "commands/agent_triggers_test.go::TestAgentTriggersRotateSecret_JSONMode",
+  "commands/agent_triggers_test.go::TestAgentTriggersRotateSecret_ZeroGrace",
+  "commands/agent_triggers_test.go::TestAgentTriggersRotateSecret_NeitherOutcomeReported",
+  "commands/agent_triggers_test.go::TestAgentTriggersRotateSecret_TextMode",
+  "commands/agent_triggers_test.go::TestAgentTriggersCreateRejectsInvalidName",
+  "commands/agent_triggers_test.go::TestAgentTriggersUpdateRejectsInvalidName",
+  "commands/agent_triggers_test.go::TestAgentTriggersGetExecution_JSONMode",
+]

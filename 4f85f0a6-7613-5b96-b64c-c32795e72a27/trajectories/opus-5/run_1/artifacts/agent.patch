@@ -1,0 +1,770 @@
+diff -ruN /opt/pristine/workspace/vertx-grpc/AGENTS.md ./AGENTS.md
+--- /opt/pristine/workspace/vertx-grpc/AGENTS.md	1970-01-01 00:00:00.000000000 +0000
++++ ./AGENTS.md	2026-11-26 10:19:39.000000000 +0000
+@@ -0,0 +1,52 @@
++# vertx-grpc — agent notes
++
++## Build / test (offline)
++
++The environment has no network access. Dependencies are pre-installed in `/opt/m2`
++(`MAVEN_ARGS=-Dmaven.repo.local=/opt/m2`), so always build with `-o`:
++
++```
++mvn -o -pl vertx-grpc-eventbus test          # module tests, ~10s
++mvn -o -q -pl vertx-grpc-eventbus test -DskipTests   # compile only
++```
++
++Only `vertx-grpc-common`, `vertx-grpc-client`, `vertx-grpc-server` and
++`vertx-grpc-eventbus` can be built offline. `vertx-grpc-it` and the `grpcio` modules miss
++plugins/artifacts in the local repository.
++
++Surefire runs with assertions enabled, so the thread-affinity asserts of the core
++`InboundMessageQueue` / `OutboundMessageQueue` are active in tests.
++
++A read-only checkout of the matching `eclipse-vertx/vert.x` sources sits next to this
++repository (`../vert.x`); the installed `vertx-core` snapshot is built from it, so it is
++the reference for internal core APIs.
++
++## vertx-grpc-eventbus
++
++Transport of gRPC calls over the event bus. `README.md` of the module documents the wire
++protocol, the message level flow-control window, the liveness probes and the contexts.
++
++Two contexts are involved in a call:
++
++* the endpoint context (`EventBusGrpcEndpoint.context()`) owns the private event bus
++  consumer and produces every stream event, and
++* the call context owns the application callbacks: the context `EventBusGrpcClient.request`
++  was called on, or the context the server was created on (a server call therefore uses
++  the endpoint context).
++
++Consequences when touching `io.vertx.grpc.eventbus.impl`:
++
++* `emit`, `emitEnd`, `emitException` and the window bookkeeping (`granted`, `sendWindow`,
++  `sequence`) must run on the endpoint context; hop with `endpointContext.execute(...)`
++  when a callback can land elsewhere, e.g. an event bus write failure.
++* context-aware event bus entry points live on `EventBusInternal`:
++  `consumer(Context, MessageConsumerOptions)` and `request(Context, ...)`.
++* inbound flow control is delegated to `InboundMessageQueue` (producer: endpoint context,
++  consumer: call context); a window credit is given back to the peer when a message is
++  dispatched to the application, which is what makes `pause()` stall the peer.
++* outbound flow control is delegated to `OutboundMessageQueue` owned by the endpoint
++  context; its `test(...)` refuses a write while the stream is not open or the send window
++  is spent, and `writeQueueFull()` stays `sendWindow <= 0 || !isWritable()`.
++* `EventBusGrpcEndpoint.closeStreams()` unregisters the consumer synchronously - tests rely
++  on the address going away before the next write - and terminates the streams on the
++  endpoint context.
+diff -ruN /opt/pristine/workspace/vertx-grpc/vertx-grpc-eventbus/README.md ./vertx-grpc-eventbus/README.md
+--- /opt/pristine/workspace/vertx-grpc/vertx-grpc-eventbus/README.md	2026-10-29 20:15:05.000000000 +0000
++++ ./vertx-grpc-eventbus/README.md	2026-11-26 10:17:28.000000000 +0000
+@@ -380,6 +380,30 @@
+ On a clustered event bus, the window is the only backpressure. A `send()` call puts the
+ message on the wire immediately.
+ 
++Both directions use a queue of the core library. The inbound direction uses an
++`InboundMessageQueue`. This queue holds the demand of the `ReadStream` interface: the
++`pause()` and `fetch(...)` methods go to the queue. The stream gives a credit back to the
++peer only when it gives a message to the application. Therefore a reader in the pause
++condition stops the peer, and the queue cannot grow above the window. The outbound
++direction uses an `OutboundMessageQueue`. This queue holds a write that the window refuses
++and sends it when the window opens again. Therefore the completion of such a write arrives
++when the stream drains.
++
++## Contexts
++
++Two contexts operate on a call. The context of the endpoint owns the consumer of the
++private address, and the transport produces the events of every stream on this context.
++The context of the call owns the callbacks of the application.
++
++The context of a call is the context of the `request(...)` call for a client, and the
++context of the `server(...)` call for a server. Therefore the handlers of a call, for each
++message and for the end of the stream, operate on one context. This context is also the
++context of the application code that started the call.
++
++The endpoint registers its consumer and sends its requests with the context of the
++endpoint. The inbound queue of each call then moves the events from the context of the
++endpoint to the context of the call.
++
+ ## Liveness
+ 
+ HTTP/2 uses TCP to find a peer that stopped. The event bus has no equivalent connection.
+diff -ruN /opt/pristine/workspace/vertx-grpc/vertx-grpc-eventbus/src/main/java/io/vertx/grpc/eventbus/impl/EventBusGrpcCallBase.java ./vertx-grpc-eventbus/src/main/java/io/vertx/grpc/eventbus/impl/EventBusGrpcCallBase.java
+--- /opt/pristine/workspace/vertx-grpc/vertx-grpc-eventbus/src/main/java/io/vertx/grpc/eventbus/impl/EventBusGrpcCallBase.java	2026-10-29 20:15:05.000000000 +0000
++++ ./vertx-grpc-eventbus/src/main/java/io/vertx/grpc/eventbus/impl/EventBusGrpcCallBase.java	2026-11-26 10:07:09.000000000 +0000
+@@ -2,32 +2,45 @@
+ 
+ import io.vertx.core.Handler;
+ import io.vertx.core.internal.ContextInternal;
++import io.vertx.core.internal.concurrent.InboundMessageQueue;
+ import io.vertx.grpc.common.impl.GrpcFrame;
+ import io.vertx.grpc.common.impl.GrpcFrameType;
+ import io.vertx.grpc.common.impl.GrpcInboundStream;
+ import io.vertx.grpc.common.impl.GrpcOutboundStream;
+ import io.vertx.grpc.common.impl.GrpcStream;
+ 
+-import java.util.ArrayDeque;
+-import java.util.Deque;
+-
++/**
++ * The inbound side of a call.
++ *
++ * Inbound events are produced on the endpoint context, the context owning the event bus consumer receiving the
++ * transport frames, and dispatched on the context owning the call, the context a client call was made on or the context
++ * the server was created on. The {@link InboundMessageQueue} hands the events over between the two contexts and holds
++ * the demand of the call read stream.
++ */
+ abstract class EventBusGrpcCallBase implements GrpcStream {
+ 
+   private static final Object END_MARKER = new Object();
+ 
+   protected final ContextInternal context;
++  protected final ContextInternal endpointContext;
+ 
+-  private final Deque<Object> inboundQueue = new ArrayDeque<>();
+-  private boolean draining;
+-  private boolean flowing = true;
++  private final InboundMessageQueue<Object> inboundQueue;
+ 
+   private Handler<GrpcFrame> frameHandler;
+   private Handler<Void> endHandler;
+   private Handler<Throwable> exceptionHandler;
+   private Handler<Void> drainHandler;
+ 
+-  EventBusGrpcCallBase(ContextInternal context) {
++  EventBusGrpcCallBase(ContextInternal context, ContextInternal endpointContext, int window) {
+     this.context = context;
++    this.endpointContext = endpointContext;
++    // The peer cannot send more messages than the inbound window grants, therefore the queue cannot grow beyond it
++    this.inboundQueue = new InboundMessageQueue<>(endpointContext.executor(), context.executor(), Math.max(1, window / 2), window) {
++      @Override
++      protected void handleMessage(Object event) {
++        context.dispatch(event, EventBusGrpcCallBase.this::dispatchInbound);
++      }
++    };
+   }
+ 
+   @Override
+@@ -60,13 +73,8 @@
+   }
+ 
+   @Override
+-  public boolean writeQueueFull() {
+-    return false;
+-  }
+-
+-  @Override
+   public GrpcInboundStream pause() {
+-    flowing = false;
++    inboundQueue.pause();
+     return this;
+   }
+ 
+@@ -77,45 +85,29 @@
+ 
+   @Override
+   public GrpcInboundStream fetch(long amount) {
+-    if (amount > 0) {
+-      flowing = true;
+-      drainInbound();
+-      handleInboundFlowing();
+-    }
++    inboundQueue.fetch(amount);
+     return this;
+   }
+ 
+-  protected final boolean flowing() {
+-    return flowing;
+-  }
+-
++  /**
++   * Emit a frame, to be called on the endpoint context.
++   */
+   protected void emit(GrpcFrame frame) {
+-    inboundQueue.add(frame);
+-    drainInbound();
++    inboundQueue.write(frame);
+   }
+ 
++  /**
++   * Emit the end of the inbound stream, to be called on the endpoint context.
++   */
+   protected void emitEnd() {
+-    inboundQueue.add(END_MARKER);
+-    drainInbound();
++    inboundQueue.write(END_MARKER);
+   }
+ 
++  /**
++   * Emit a failure, to be called on the endpoint context.
++   */
+   protected void emitException(Throwable t) {
+-    inboundQueue.add(t);
+-    drainInbound();
+-  }
+-
+-  private void drainInbound() {
+-    if (draining) {
+-      return;
+-    }
+-    draining = true;
+-    try {
+-      while (flowing && !inboundQueue.isEmpty()) {
+-        dispatchInbound(inboundQueue.poll());
+-      }
+-    } finally {
+-      draining = false;
+-    }
++    inboundQueue.write(t);
+   }
+ 
+   private void dispatchInbound(Object event) {
+@@ -136,7 +128,7 @@
+         handler.handle(frame);
+       }
+       if (frame.type() == GrpcFrameType.MESSAGE) {
+-        handleInboundMessage();
++        endpointContext.execute(this::handleInboundMessage);
+       }
+     }
+   }
+@@ -152,14 +144,9 @@
+   }
+ 
+   /**
+-   * Called after a message frame has been dispatched to the frame handler.
++   * Called on the endpoint context after a message frame has been dispatched to the frame handler, the inbound window
++   * credit it consumed can be given back to the peer.
+    */
+   protected void handleInboundMessage() {
+   }
+-
+-  /**
+-   * Called when the inbound stream resumes, after the queued events have been dispatched.
+-   */
+-  protected void handleInboundFlowing() {
+-  }
+ }
+diff -ruN /opt/pristine/workspace/vertx-grpc/vertx-grpc-eventbus/src/main/java/io/vertx/grpc/eventbus/impl/EventBusGrpcClientCall.java ./vertx-grpc-eventbus/src/main/java/io/vertx/grpc/eventbus/impl/EventBusGrpcClientCall.java
+--- /opt/pristine/workspace/vertx-grpc/vertx-grpc-eventbus/src/main/java/io/vertx/grpc/eventbus/impl/EventBusGrpcClientCall.java	2026-10-29 20:15:05.000000000 +0000
++++ ./vertx-grpc-eventbus/src/main/java/io/vertx/grpc/eventbus/impl/EventBusGrpcClientCall.java	2026-11-26 10:21:09.000000000 +0000
+@@ -6,9 +6,9 @@
+ import io.vertx.core.Promise;
+ import io.vertx.core.buffer.Buffer;
+ import io.vertx.core.eventbus.DeliveryOptions;
+-import io.vertx.core.eventbus.EventBus;
+ import io.vertx.core.eventbus.Message;
+ import io.vertx.core.internal.ContextInternal;
++import io.vertx.core.internal.eventbus.EventBusInternal;
+ import io.vertx.grpc.client.InvalidStatusException;
+ import io.vertx.grpc.common.GrpcMessage;
+ import io.vertx.grpc.common.GrpcStatus;
+@@ -18,8 +18,6 @@
+ import io.vertx.grpc.eventbus.transport.v1alpha.*;
+ 
+ import java.time.Duration;
+-import java.util.ArrayDeque;
+-import java.util.Deque;
+ import java.util.Optional;
+ import java.util.concurrent.CancellationException;
+ 
+@@ -29,29 +27,26 @@
+ class EventBusGrpcClientCall extends EventBusGrpcStreamBase {
+ 
+   private final EventBusGrpcEndpoint endpoint;
+-  private final EventBus eventBus;
++  private final EventBusInternal eventBus;
+   private final ServiceName serviceName;
+   private final String methodName;
+-  private final Deque<MessageWrite> pending;
+ 
+   private WireFormat wireFormat;
+   private String encoding;
+   private MultiMap requestHeaders;
+   private Duration timeout;
+ 
+-  private boolean ended;
+-  private State state;
++  private volatile State state;
+ 
+   private final Outbound outbound;
+   private final Inbound inbound;
+ 
+   public EventBusGrpcClientCall(ContextInternal context, boolean localUnary, boolean remoteUnary, EventBusGrpcEndpoint.StreamRegistration registration, EventBusGrpcEndpoint endpoint, ServiceName serviceName, String methodName) {
+-    super(context, localUnary, remoteUnary, registration, DEFAULT_WINDOW);
++    super(context, endpoint.context(), localUnary, remoteUnary, registration, DEFAULT_WINDOW);
+     this.endpoint = endpoint;
+     this.eventBus = endpoint.eventBus();
+     this.serviceName = serviceName;
+     this.methodName = methodName;
+-    this.pending = new ArrayDeque<>();
+     this.state = State.IDLE;
+     this.outbound = localUnary ? new UnaryOutbound() : new StreamingOutbound();
+     this.encoding = "identity";
+@@ -96,7 +91,6 @@
+       if (msg == null) {
+         return context.failedFuture("No message to send");
+       }
+-      ended = true;
+       message = null;
+       return send(msg);
+     }
+@@ -122,7 +116,7 @@
+ 
+       Promise<Void> promise = context.promise();
+ 
+-      eventBus.request(serviceName.fullyQualifiedName(), body, options).onComplete(ar -> {
++      eventBus.request(endpointContext, serviceName.fullyQualifiedName(), body, options).onComplete(ar -> {
+         if (ar.succeeded()) {
+           Throwable malformed = inbound.handleReply(ar.result(), encoding, wireFormat);
+           if (malformed == null) {
+@@ -165,9 +159,8 @@
+ 
+     @Override
+     public Future<Void> end() {
+-      if (state == State.STREAMING) {
+-        sendHalfClose();
+-      }
++      // Queued until the stream is open, like any other write
++      enqueue(new HalfCloseWrite());
+       return context.succeededFuture();
+     }
+ 
+@@ -193,7 +186,7 @@
+       }
+ 
+       Promise<Void> promise = context.promise();
+-      eventBus.request(serviceName.fullyQualifiedName(), Buffer.buffer(), options).onComplete(ar -> {
++      eventBus.request(endpointContext, serviceName.fullyQualifiedName(), Buffer.buffer(), options).onComplete(ar -> {
+         if (ar.failed()) {
+           handleFailure(ar.cause(), encoding, wireFormat);
+           promise.fail(ar.cause());
+@@ -201,17 +194,7 @@
+         }
+ 
+         Throwable malformed = inbound.handleReply(ar.result(), encoding, wireFormat);
+-        if (malformed == null) {
+-
+-          MessageWrite write;
+-          while ((write = pending.poll()) != null) {
+-            enqueue(write);
+-          }
+-          if (ended) {
+-            sendHalfClose();
+-          }
+-
+-        } else {
++        if (malformed != null) {
+           handleFailure(malformed, encoding, wireFormat);
+         }
+         promise.complete();
+@@ -219,10 +202,6 @@
+       return promise.future();
+     }
+ 
+-    private void sendHalfClose() {
+-      enqueue(new HalfCloseWrite());
+-    }
+-
+     private final class HalfCloseWrite implements MessageWrite {
+       @Override
+       public void write() {
+@@ -263,10 +242,11 @@
+ 
+       registration.bind(EventBusGrpcClientCall.this, serverAddress, endpoint.pingTimeout());
+ 
+-      grantSendWindow(initialWindow);
+-
+       sendTransportFrame(TransportFrame.newBuilder().setWindowUpdate(WindowUpdate.newBuilder().setDelta(window)));
+ 
++      // Flushes the writes queued while the stream was opening
++      grantSendWindow(initialWindow);
++
+       return null;
+     }
+   }
+@@ -300,9 +280,6 @@
+   private Future<Void> onMessageWrite(GrpcMessage message) {
+     switch (state) {
+       case OPENING:
+-        Promise<Void> promise = context.promise();
+-        pending.add(messageWrite(message, promise));
+-        return promise.future();
+       case STREAMING:
+         return writeMessage(message);
+       default:
+@@ -311,13 +288,17 @@
+   }
+ 
+   @Override
++  protected boolean sendable() {
++    return state == State.STREAMING;
++  }
++
++  @Override
+   public Future<Void> end(GrpcFrame frame) {
+     return write(frame).compose(v -> end());
+   }
+ 
+   @Override
+   public Future<Void> end() {
+-    ended = true;
+     return outbound.end();
+   }
+ 
+@@ -387,7 +368,7 @@
+   @Override
+   protected Future<Void> sendTransportFrame(TransportFrame.Builder builder) {
+     Future<Void> sent = registration.sendTransportFrame(builder, wireFormat, null);
+-    sent.onFailure(this::handleRemoteEndpointDown);
++    sent.onFailure(cause -> endpointContext.execute(() -> handleRemoteEndpointDown(cause)));
+     return sent;
+   }
+ 
+@@ -405,19 +386,11 @@
+       sendTransportFrame(TransportFrame.newBuilder().setCancel(Cancel.newBuilder().setStatus(GrpcStatus.CANCELLED.code).setReason("Remote endpoint down")));
+     }
+ 
+-    failPending(cause);
++    failPendingWrites(cause);
+     emitException(cause);
+     emitEnd();
+   }
+ 
+-  private void failPending(Throwable cause) {
+-    failPendingWrites(cause);
+-    MessageWrite write;
+-    while ((write = pending.poll()) != null) {
+-      write.fail(cause);
+-    }
+-  }
+-
+   private void terminate() {
+     if (state == State.CLOSED) {
+       return;
+diff -ruN /opt/pristine/workspace/vertx-grpc/vertx-grpc-eventbus/src/main/java/io/vertx/grpc/eventbus/impl/EventBusGrpcClientImpl.java ./vertx-grpc-eventbus/src/main/java/io/vertx/grpc/eventbus/impl/EventBusGrpcClientImpl.java
+--- /opt/pristine/workspace/vertx-grpc/vertx-grpc-eventbus/src/main/java/io/vertx/grpc/eventbus/impl/EventBusGrpcClientImpl.java	2026-10-29 20:15:05.000000000 +0000
++++ ./vertx-grpc-eventbus/src/main/java/io/vertx/grpc/eventbus/impl/EventBusGrpcClientImpl.java	2026-11-26 10:10:02.000000000 +0000
+@@ -2,6 +2,7 @@
+ 
+ import io.vertx.core.Future;
+ import io.vertx.core.Vertx;
++import io.vertx.core.internal.ContextInternal;
+ import io.vertx.grpc.client.GrpcClientRequest;
+ import io.vertx.grpc.client.impl.GrpcClientRequestImpl;
+ import io.vertx.grpc.common.ServiceMethod;
+@@ -45,9 +46,11 @@
+ 
+   @Override
+   public <Req, Resp> Future<GrpcClientRequest<Req, Resp>> request(ServiceMethod<Resp, Req> method) {
+-    EventBusGrpcClientInvoker invoker = new EventBusGrpcClientInvoker(context(), this, !method.clientStreaming(), !method.serverStreaming());
++    // The call is owned by the context it is made on
++    ContextInternal callContext = context().owner().getOrCreateContext();
++    EventBusGrpcClientInvoker invoker = new EventBusGrpcClientInvoker(callContext, this, !method.clientStreaming(), !method.serverStreaming());
+     GrpcClientRequestImpl<Req, Resp> request = new GrpcClientRequestImpl<>(
+-      context(),
++      callContext,
+       invoker,
+       false,
+       method.encoder(),
+@@ -57,7 +60,7 @@
+     request.serviceName(method.serviceName());
+     request.methodName(method.methodName());
+     request.format(wireFormat);
+-    return context().succeededFuture(request);
++    return callContext.succeededFuture(request);
+   }
+ 
+   @Override
+diff -ruN /opt/pristine/workspace/vertx-grpc/vertx-grpc-eventbus/src/main/java/io/vertx/grpc/eventbus/impl/EventBusGrpcEndpoint.java ./vertx-grpc-eventbus/src/main/java/io/vertx/grpc/eventbus/impl/EventBusGrpcEndpoint.java
+--- /opt/pristine/workspace/vertx-grpc/vertx-grpc-eventbus/src/main/java/io/vertx/grpc/eventbus/impl/EventBusGrpcEndpoint.java	2026-10-29 20:15:05.000000000 +0000
++++ ./vertx-grpc-eventbus/src/main/java/io/vertx/grpc/eventbus/impl/EventBusGrpcEndpoint.java	2026-11-26 10:13:46.000000000 +0000
+@@ -7,8 +7,10 @@
+ import io.vertx.core.eventbus.EventBus;
+ import io.vertx.core.eventbus.Message;
+ import io.vertx.core.eventbus.MessageConsumer;
++import io.vertx.core.eventbus.MessageConsumerOptions;
+ import io.vertx.core.eventbus.MessageProducer;
+ import io.vertx.core.internal.ContextInternal;
++import io.vertx.core.internal.eventbus.EventBusInternal;
+ import io.vertx.grpc.common.JsonWireFormat;
+ import io.vertx.grpc.common.WireFormat;
+ import io.vertx.grpc.eventbus.transport.v1alpha.Ping;
+@@ -26,7 +28,7 @@
+ abstract class EventBusGrpcEndpoint {
+ 
+   private final ContextInternal context;
+-  private final EventBus eventBus;
++  private final EventBusInternal eventBus;
+   private final String address;
+   private final int id;
+   private final WireFormat pingWireFormat;
+@@ -45,7 +47,7 @@
+     UUID uuid = UUID.randomUUID();
+ 
+     this.context = (ContextInternal) vertx.getOrCreateContext();
+-    this.eventBus = eventBus;
++    this.eventBus = (EventBusInternal) eventBus;
+     this.id = uuid.hashCode();
+     this.address = prefix + uuid;
+     this.pingWireFormat = pingWireFormat;
+@@ -61,7 +63,7 @@
+     return context;
+   }
+ 
+-  EventBus eventBus() {
++  EventBusInternal eventBus() {
+     return eventBus;
+   }
+ 
+@@ -84,7 +86,8 @@
+   Future<Void> bind() {
+     Promise<Void> promise = context.promise();
+     context.runOnContext(v -> {
+-      consumer = eventBus.consumer(address, this::dispatch);
++      consumer = eventBus.consumer(context, new MessageConsumerOptions().setAddress(address));
++      consumer.handler(this::dispatch);
+       consumer.completion().onComplete(promise);
+       scheduleLivenessCheck();
+     });
+@@ -201,18 +204,31 @@
+     List<EventBusGrpcStreamBase> active = new ArrayList<>(streams.values());
+     streams.clear();
+     List<Future<Void>> futures = new ArrayList<>();
+-    for (EventBusGrpcStreamBase stream : active) {
+-      Promise<Void> promise = Promise.promise();
+-      stream.close(promise);
+-      futures.add(promise.future());
+-    }
+     if (consumer != null) {
+       futures.add(consumer.unregister());
+       consumer = null;
+     }
++    futures.add(closeStreams(active));
+     return Future.all(futures).mapEmpty();
+   }
+ 
++  /**
++   * Streams are terminated on the endpoint context, the context their events are produced on.
++   */
++  private Future<Void> closeStreams(List<EventBusGrpcStreamBase> streams) {
++    Promise<Void> promise = context.promise();
++    context.runOnContext(v -> {
++      List<Future<Void>> futures = new ArrayList<>();
++      for (EventBusGrpcStreamBase stream : streams) {
++        Promise<Void> closed = context.promise();
++        stream.close(closed);
++        futures.add(closed.future());
++      }
++      Future.all(futures).<Void>mapEmpty().onComplete(promise);
++    });
++    return promise.future();
++  }
++
+   public static final class RemoteEndpoint {
+ 
+     private final String address;
+diff -ruN /opt/pristine/workspace/vertx-grpc/vertx-grpc-eventbus/src/main/java/io/vertx/grpc/eventbus/impl/EventBusGrpcServerCall.java ./vertx-grpc-eventbus/src/main/java/io/vertx/grpc/eventbus/impl/EventBusGrpcServerCall.java
+--- /opt/pristine/workspace/vertx-grpc/vertx-grpc-eventbus/src/main/java/io/vertx/grpc/eventbus/impl/EventBusGrpcServerCall.java	2026-10-29 20:15:05.000000000 +0000
++++ ./vertx-grpc-eventbus/src/main/java/io/vertx/grpc/eventbus/impl/EventBusGrpcServerCall.java	2026-11-26 10:09:45.000000000 +0000
+@@ -39,7 +39,8 @@
+     WireFormat wireFormat,
+     String encoding,
+     int window) {
+-    super(context, localUnary, remoteUnary, registration, window);
++    // A server call is owned by the context the server was created on, the very context its endpoint is bound to
++    super(context, context, localUnary, remoteUnary, registration, window);
+     this.wireFormat = wireFormat;
+     this.encoding = encoding;
+     this.inbound = remoteUnary ? new UnaryInbound() : new StreamingInbound();
+@@ -290,7 +291,7 @@
+ 
+   private Future<Void> sendTransportFrame(TransportFrame.Builder builder, DeliveryOptions options) {
+     Future<Void> sent = registration.sendTransportFrame(builder, wireFormat, options);
+-    sent.onFailure(this::handleRemoteEndpointDown);
++    sent.onFailure(cause -> endpointContext.execute(() -> handleRemoteEndpointDown(cause)));
+     return sent;
+   }
+ 
+diff -ruN /opt/pristine/workspace/vertx-grpc/vertx-grpc-eventbus/src/main/java/io/vertx/grpc/eventbus/impl/EventBusGrpcServerImpl.java ./vertx-grpc-eventbus/src/main/java/io/vertx/grpc/eventbus/impl/EventBusGrpcServerImpl.java
+--- /opt/pristine/workspace/vertx-grpc/vertx-grpc-eventbus/src/main/java/io/vertx/grpc/eventbus/impl/EventBusGrpcServerImpl.java	2026-10-29 20:15:05.000000000 +0000
++++ ./vertx-grpc-eventbus/src/main/java/io/vertx/grpc/eventbus/impl/EventBusGrpcServerImpl.java	2026-11-26 10:10:24.000000000 +0000
+@@ -4,6 +4,7 @@
+ import io.vertx.core.*;
+ import io.vertx.core.eventbus.Message;
+ import io.vertx.core.eventbus.MessageConsumer;
++import io.vertx.core.eventbus.MessageConsumerOptions;
+ import io.vertx.grpc.common.*;
+ import io.vertx.grpc.common.impl.GrpcMethodCall;
+ import io.vertx.grpc.eventbus.EventBusGrpcServer;
+@@ -96,7 +97,10 @@
+ 
+     String serviceFqn = service.name().fullyQualifiedName();
+     Adapter adapter = new Adapter(serviceFqn, service);
+-    MessageConsumer<Object> consumer = eventBus().consumer(serviceFqn, adapter);
++    // Calls are dispatched on the context the server was created on, whichever context adds the service
++    MessageConsumer<Object> consumer = eventBus()
++      .<Object>consumer(context(), new MessageConsumerOptions().setAddress(serviceFqn))
++      .handler(adapter);
+     consumers.put(serviceFqn, new ServiceConsumer(consumer, service));
+ 
+     return this;
+@@ -267,7 +271,7 @@
+       int window = EventBusGrpcStreamBase.DEFAULT_WINDOW;
+       long remoteTimeout = remoteTimeout(message.headers().get(EventBusHeaders.PING_TIMEOUT));
+ 
+-      context().runOnContext(v -> {
++      context().emit(v -> {
+         EventBusGrpcEndpoint.StreamRegistration registration = createStream(streamId);
+         EventBusGrpcServerCall stream = new EventBusGrpcServerCall(
+           context(),
+diff -ruN /opt/pristine/workspace/vertx-grpc/vertx-grpc-eventbus/src/main/java/io/vertx/grpc/eventbus/impl/EventBusGrpcStreamBase.java ./vertx-grpc-eventbus/src/main/java/io/vertx/grpc/eventbus/impl/EventBusGrpcStreamBase.java
+--- /opt/pristine/workspace/vertx-grpc/vertx-grpc-eventbus/src/main/java/io/vertx/grpc/eventbus/impl/EventBusGrpcStreamBase.java	2026-10-29 20:15:05.000000000 +0000
++++ ./vertx-grpc-eventbus/src/main/java/io/vertx/grpc/eventbus/impl/EventBusGrpcStreamBase.java	2026-11-26 10:07:37.000000000 +0000
+@@ -5,14 +5,18 @@
+ import io.vertx.core.Future;
+ import io.vertx.core.Promise;
+ import io.vertx.core.internal.ContextInternal;
++import io.vertx.core.internal.concurrent.OutboundMessageQueue;
+ import io.vertx.grpc.common.GrpcMessage;
+ import io.vertx.grpc.eventbus.transport.v1alpha.Message;
+ import io.vertx.grpc.eventbus.transport.v1alpha.TransportFrame;
+ import io.vertx.grpc.eventbus.transport.v1alpha.WindowUpdate;
+ 
+-import java.util.ArrayDeque;
+-import java.util.Deque;
+-
++/**
++ * The outbound side of a call.
++ *
++ * Outbound writes are queued in an {@link OutboundMessageQueue} owned by the endpoint context: a write is sent when the
++ * stream accepts it, that is when the peer granted a send window credit, and queued otherwise until the window opens.
++ */
+ abstract class EventBusGrpcStreamBase extends EventBusGrpcCallBase implements Closeable {
+ 
+   static final int DEFAULT_WINDOW = 64;
+@@ -23,19 +27,35 @@
+ 
+   protected final int window;
+ 
+-  private final Deque<MessageWrite> outboundQueue = new ArrayDeque<>();
++  private final OutboundMessageQueue<MessageWrite> outboundQueue;
+ 
+   private int granted;
+-  private int sendWindow;
++  private volatile int sendWindow;
+   private long sequence;
++  private Throwable closeCause;
+ 
+-  EventBusGrpcStreamBase(ContextInternal context, boolean localUnary, boolean remoteUnary, EventBusGrpcEndpoint.StreamRegistration registration, int window) {
+-    super(context);
++  EventBusGrpcStreamBase(ContextInternal context, ContextInternal endpointContext, boolean localUnary, boolean remoteUnary, EventBusGrpcEndpoint.StreamRegistration registration, int window) {
++    super(context, endpointContext, window);
+     this.localUnary = localUnary;
+     this.remoteUnary = remoteUnary;
+     this.window = window;
+     this.granted = window;
+     this.registration = registration;
++    this.outboundQueue = new OutboundMessageQueue<>(endpointContext.executor()) {
++      @Override
++      public boolean test(MessageWrite write) {
++        if (!sendable() || (write.flowControlled() && sendWindow <= 0)) {
++          return false;
++        }
++        write.write();
++        return true;
++      }
++      @Override
++      protected void handleDispose(MessageWrite write) {
++        Throwable cause = closeCause;
++        write.fail(cause != null ? cause : new IllegalStateException("Stream closed"));
++      }
++    };
+   }
+ 
+   protected abstract Future<Void> sendTransportFrame(TransportFrame.Builder frame);
+@@ -44,19 +64,21 @@
+ 
+   abstract void handleRemoteEndpointDown(Throwable cause);
+ 
+-  @Override
+-  protected void handleInboundMessage() {
+-    granted--;
+-    topUpWindow();
++  /**
++   * @return whether the stream can send transport frames to the peer, a stream that cannot keeps its writes queued
++   */
++  protected boolean sendable() {
++    return true;
+   }
+ 
+   @Override
+-  protected void handleInboundFlowing() {
++  protected void handleInboundMessage() {
++    granted--;
+     topUpWindow();
+   }
+ 
+   private void topUpWindow() {
+-    if (flowing() && granted <= window / 2) {
++    if (granted <= window / 2) {
+       int delta = window - granted;
+       if (delta > 0) {
+         granted += delta;
+@@ -67,14 +89,10 @@
+ 
+   protected Future<Void> writeMessage(GrpcMessage message) {
+     Promise<Void> promise = context.promise();
+-    enqueue(messageWrite(message, promise));
++    enqueue(new MessageFrameWrite(this, message, promise));
+     return promise.future();
+   }
+ 
+-  protected MessageWrite messageWrite(GrpcMessage message, Promise<Void> promise) {
+-    return new MessageFrameWrite(this, message, promise);
+-  }
+-
+   private Future<Void> doSendMessage(GrpcMessage message) {
+     sendWindow--;
+     return sendTransportFrame(TransportFrame.newBuilder()
+@@ -83,36 +101,26 @@
+   }
+ 
+   protected void enqueue(MessageWrite write) {
+-    outboundQueue.add(write);
+-    drainOutbound();
+-  }
+-
+-  private void drainOutbound() {
+-    MessageWrite head;
+-    while ((head = outboundQueue.peek()) != null && !(head.flowControlled() && sendWindow <= 0)) {
+-      outboundQueue.poll().write();
+-    }
++    outboundQueue.write(write);
+   }
+ 
+   protected void grantSendWindow(int delta) {
+     boolean wasFull = writeQueueFull();
+     sendWindow += delta;
+-    drainOutbound();
++    outboundQueue.tryDrain();
+     if (wasFull && !writeQueueFull()) {
+       handleDrain();
+     }
+   }
+ 
+   protected void failPendingWrites(Throwable cause) {
+-    MessageWrite write;
+-    while ((write = outboundQueue.poll()) != null) {
+-      write.fail(cause);
+-    }
++    closeCause = cause;
++    outboundQueue.close();
+   }
+ 
+   @Override
+   public boolean writeQueueFull() {
+-    return sendWindow <= 0 || !outboundQueue.isEmpty();
++    return sendWindow <= 0 || !outboundQueue.isWritable();
+   }
+ 
+   private static final class MessageFrameWrite implements MessageWrite {

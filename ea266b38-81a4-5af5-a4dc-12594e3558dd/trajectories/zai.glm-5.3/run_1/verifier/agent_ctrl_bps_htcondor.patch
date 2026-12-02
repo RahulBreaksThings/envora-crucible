@@ -1,0 +1,1066 @@
+diff -ruN /opt/pristine/workspace/ctrl_bps_htcondor/AGENTS.md ./AGENTS.md
+--- /opt/pristine/workspace/ctrl_bps_htcondor/AGENTS.md	1970-01-01 00:00:00.000000000 +0000
++++ ./AGENTS.md	2026-10-29 19:51:12.000000000 +0000
+@@ -0,0 +1,39 @@
++# Notes for agents working in this repository
++
++## Environment
++
++- The workspace Python environment is complete and works offline.  Run the
++  tests with `python -m pytest` from the repository root; do not install or
++  upgrade packages.
++- There is no HTCondor pool available, so anything that talks to a collector
++  or schedd must be mocked in tests.  `condor_status` raises `RuntimeError`
++  when no pool can be reached.
++- Three tests fail in this environment regardless of the code because the
++  session runs as root (write permissions are not enforced):
++  `tests/test_dagman_configurator.py::DagmanConfiguratorTestCase::testPrepareConfigWriteFailure`,
++  `tests/test_lssthtc.py::HtcCheckDagmanOutputTestCase::test_permissions_output_file`,
++  `tests/test_provisioner.py::ProvisionerTestCase::testConfigureOsError`.
++
++## Code style
++
++- `ruff check` and `ruff format` (config in `pyproject.toml`) must pass; the
++  pre-commit hooks also run numpydoc validation on docstrings (Parameters and
++  Returns sections with types).
++- Many functions are private (`_leading_underscore`) and unit tests call them
++  directly, so keep the existing names and signatures unless the task says
++  otherwise.
++- Release notes go in `doc/changes/<DM-NNNNN>.<type>.rst`.
++
++## Useful knowledge
++
++- `lsst/ctrl_bps` (checked out as a sibling directory in the workspace) is a
++  read-only reference: consult it for the exact definitions of
++  `GenericWorkflow*` classes, `BpsConfig.search()` search order/options, and
++  the driver functions.  Never modify it.
++- `BpsConfig` only merges a WMS plugin's defaults (`HTC_DEFAULTS_URI`) when
++  the `defaults` argument given to its constructor is truthy.  Passing
++  `wms_service_class_fqn` alone is not enough, which matters when writing
++  unit tests.
++- `BpsConfig.search()` with `replaceVars` enabled (the default) replaces
++  unknown `{placeholders}` with empty strings; use `skipNames` or
++  `replaceVars: False` to keep placeholders such as `{gwjobCommand}` intact.
+diff -ruN /opt/pristine/workspace/ctrl_bps_htcondor/doc/changes/DM-55468.feature.rst ./doc/changes/DM-55468.feature.rst
+--- /opt/pristine/workspace/ctrl_bps_htcondor/doc/changes/DM-55468.feature.rst	1970-01-01 00:00:00.000000000 +0000
++++ ./doc/changes/DM-55468.feature.rst	2026-10-29 19:47:42.000000000 +0000
+@@ -0,0 +1,25 @@
++The HTCondor plugin can now run the ``bps`` submit stages (for example, the
++payload workflow preparation) as compute jobs.
++
++When the new ``bpsMakeCommand`` setting is false, the plugin no longer builds
++each job's command line itself.  Instead the job runs ``/bin/bash`` with the
++label's ``payloadCommand`` in which ``{gwjobCommand}`` is replaced with the
++job's executable and arguments and ``{gwjobExports}`` with the statements
++exporting the job's environment variables.  This allows a job to set up its
++own environment (e.g. with the ``setupEnv`` and ``lsstVersion`` settings),
++which is needed when the submit stages run in compute jobs.  Since the jobs
++then write the workflow files into the run's submit directory, this is limited
++to runs on a single cluster with shared filesystems.
++
++Other changes:
++
++- Jobs held because their output file(s) could not be transferred are now
++  released automatically as well.
++- The new ``saveHTCdot`` setting controls whether ``condor_dagman`` outputs a
++  DOT representation of the workflow DAG.  It defaults to false and replaces
++  the previous behavior of always writing the DOT file.
++- ``bps report`` now includes the compute site of the run.
++- Fixed ``bps report`` reporting a ``finalJob`` failure when only the DAG
++  itself failed.
++- Fixed ``bps report`` crashing when some of the run's HTCondor files are
++  missing.
+diff -ruN /opt/pristine/workspace/ctrl_bps_htcondor/python/lsst/ctrl/bps/htcondor/common_utils.py ./python/lsst/ctrl/bps/htcondor/common_utils.py
+--- /opt/pristine/workspace/ctrl_bps_htcondor/python/lsst/ctrl/bps/htcondor/common_utils.py	2026-10-28 08:40:56.000000000 +0000
++++ ./python/lsst/ctrl/bps/htcondor/common_utils.py	2026-10-29 19:25:33.000000000 +0000
+@@ -244,7 +244,7 @@
+             cluster_id = int(float(job_id))
+     elif id_type == WmsIdType.PATH:
+         try:
+-            job_info = read_dag_info(wms_id)
++            _, job_info = read_dag_info(wms_id)
+         except (FileNotFoundError, PermissionError, OSError):
+             pass
+         else:
+diff -ruN /opt/pristine/workspace/ctrl_bps_htcondor/python/lsst/ctrl/bps/htcondor/etc/htcondor_defaults.yaml ./python/lsst/ctrl/bps/htcondor/etc/htcondor_defaults.yaml
+--- /opt/pristine/workspace/ctrl_bps_htcondor/python/lsst/ctrl/bps/htcondor/etc/htcondor_defaults.yaml	2026-10-28 08:40:56.000000000 +0000
++++ ./python/lsst/ctrl/bps/htcondor/etc/htcondor_defaults.yaml	2026-10-29 19:38:40.000000000 +0000
+@@ -72,6 +72,19 @@
+ finalJob:
+   overwriteJobFiles: false
+ 
++# Whether the HTCondor plugin assembles each job's command line from the
++# job's executable and arguments.  If false, the jobs run their command line
++# inside a bash shell using the label's payloadCommand.  This is needed to
++# run the BPS submit stages (which include the payload workflow preparation)
++# as batch jobs since they then have to set up their own environment.
++bpsMakeCommand: true
++
++# Command to run inside the job's shell when bpsMakeCommand is false.
++# '{gwjobExports}' is replaced with the statements exporting the job's
++# environment variables (empty if bpsUseHTCEnvironment is true) and
++# '{gwjobCommand}' is replaced with the job's executable and arguments.
++payloadCommand: "{gwjobExports}\n{gwjobCommand}\n"
++
+ # Define the default DAGMan configuration.
+ wmsConfig:
+   # A comma separated list of variable names to add to the DAGMan *.condor.sub
+diff -ruN /opt/pristine/workspace/ctrl_bps_htcondor/python/lsst/ctrl/bps/htcondor/final_post.sh ./python/lsst/ctrl/bps/htcondor/final_post.sh
+--- /opt/pristine/workspace/ctrl_bps_htcondor/python/lsst/ctrl/bps/htcondor/final_post.sh	2026-10-28 08:40:56.000000000 +0000
++++ ./python/lsst/ctrl/bps/htcondor/final_post.sh	2026-10-29 19:39:35.000000000 +0000
+@@ -7,7 +7,10 @@
+    if [ $2 -eq 0 ]; then
+       ret=$3;
+    else
+-      ret=$2
++      # The DAG itself failed, but that must not be reported as a failure
++      # of the final job.  Only the final job's own status determines
++      # whether the final job failed.
++      ret=0
+    fi
+    echo "final post ret = $ret"
+    exit $ret
+diff -ruN /opt/pristine/workspace/ctrl_bps_htcondor/python/lsst/ctrl/bps/htcondor/htcondor_service.py ./python/lsst/ctrl/bps/htcondor/htcondor_service.py
+--- /opt/pristine/workspace/ctrl_bps_htcondor/python/lsst/ctrl/bps/htcondor/htcondor_service.py	2026-10-28 08:40:56.000000000 +0000
++++ ./python/lsst/ctrl/bps/htcondor/htcondor_service.py	2026-10-29 19:38:33.000000000 +0000
+@@ -59,6 +59,7 @@
+     htc_create_submit_from_file,
+     htc_submit_dag,
+     htc_version,
++    read_dag_info,
+     read_dag_status,
+     write_dag_info,
+ )
+@@ -143,6 +144,44 @@
+             workflow.write(out_prefix)
+         return workflow
+ 
++    def run_submission_checks(self):
++        """Check that the configuration has what is needed to submit a run.
++
++        Jobs run their command line inside a shell when the plugin is not
++        creating the command line (``bpsMakeCommand`` is false).  The checks
++        only apply to that case since the payload command is then responsible
++        for setting up the environment the jobs need.
++
++        Raises
++        ------
++        KeyError
++            Raised if the configuration is missing a value needed to put
++            the payload command together.
++        """
++        _, make_command = self.config.search("bpsMakeCommand", opt={"default": True})
++        if make_command:
++            return None
++
++        # The checks below look at the configuration values as written by
++        # the user (i.e. without any variable replacements).
++        search_opt = {"replaceVars": False}
++
++        found, payload_command = self.config.search("payloadCommand", opt=search_opt)
++        if not found:
++            raise KeyError("Missing 'payloadCommand'")
++
++        if "setupEnv" in payload_command:
++            found, setup_env = self.config.search("setupEnv", opt=search_opt)
++            if not found:
++                raise KeyError("Missing 'setupEnv'")
++
++            if "lsstVersion" in setup_env:
++                found, _ = self.config.search("lsstVersion", opt=search_opt)
++                if not found:
++                    raise KeyError("Missing 'lsstVersion'")
++
++        return None
++
+     def submit(self, workflow, **kwargs):
+         """Submit a single HTCondor workflow.
+ 
+@@ -256,6 +295,16 @@
+                 "Cannot determine the execution status of the workflow, continuing with restart regardless"
+             )
+ 
++        # Read the DAGMan job information before backing up the files since
++        # values such as the job summary may have been updated after the
++        # workflow was submitted.
++        info_filename = None
++        previous_dag_info = {}
++        try:
++            info_filename, previous_dag_info = read_dag_info(str(wms_path))
++        except FileNotFoundError:
++            _LOG.debug("File with DAGMan job information not found in %s", wms_path)
++
+         _LOG.info("Backing up select HTCondor files from previous run attempt")
+         rescue_files = sorted(wms_path.glob("*.rescue[0-9][0-9][0-9]"))
+         last_rescue_file = Path(rescue_files[-1]) if rescue_files else None
+@@ -284,7 +333,20 @@
+                 if schedd_dag_info:
+                     dag_info = next(iter(schedd_dag_info.values()))
+                     dag_ad = next(iter(dag_info.values()))
+-                    write_dag_info(f"{dag_ad['bps_run']}.info.json", schedd_dag_info)
++
++                    # Keep the values which may have been updated after the
++                    # previous submission (e.g. by a sub-workflow adding
++                    # itself to this workflow's job summary).
++                    if previous_dag_info:
++                        previous_ad = next(iter(next(iter(previous_dag_info.values())).values()))
++                        for key in ("bps_job_summary", "bps_run_quanta"):
++                            if key in previous_ad:
++                                dag_ad[key] = previous_ad[key]
++
++                    if info_filename is None:
++                        info_filename = f"{dag_ad['bps_run']}.info.json"
++                    write_dag_info(info_filename, schedd_dag_info)
++
+                     run_id = f"{dag_ad['ClusterId']}.{dag_ad['ProcId']}"
+                     run_name = dag_ad["bps_run"]
+                 else:
+diff -ruN /opt/pristine/workspace/ctrl_bps_htcondor/python/lsst/ctrl/bps/htcondor/htcondor_workflow.py ./python/lsst/ctrl/bps/htcondor/htcondor_workflow.py
+--- /opt/pristine/workspace/ctrl_bps_htcondor/python/lsst/ctrl/bps/htcondor/htcondor_workflow.py	2026-10-28 08:40:56.000000000 +0000
++++ ./python/lsst/ctrl/bps/htcondor/htcondor_workflow.py	2026-10-29 19:46:59.000000000 +0000
+@@ -35,9 +35,10 @@
+ 
+ from lsst.ctrl.bps import (
+     BaseWmsWorkflow,
++    BpsConfig,
+ )
+ 
+-from .prepare_utils import _generic_workflow_to_htcondor_dag
++from .prepare_utils import _generic_workflow_to_htcondor_dag, _update_job_summary
+ 
+ _LOG = logging.getLogger(__name__)
+ 
+@@ -87,3 +88,21 @@
+ 
+         # Write down the workflow in HTCondor format.
+         self.dag.write(out_prefix, job_subdir="jobs/{self.label}")
++
++    def add_to_parent_workflow(self, config: BpsConfig) -> None:
++        """Add self to parent workflow.
++
++        Assumes that the parent workflow was submitted from the same cluster
++        and that its submit directory is accessible via a shared filesystem.
++
++        Parameters
++        ----------
++        config : `lsst.ctrl.bps.BpsConfig`
++            BPS configuration.
++        """
++        _LOG.debug("Adding workflow '%s' to its parent workflow", self.name)
++        _update_job_summary(
++            self.name,
++            self.dag.graph["attr"]["bps_job_summary"],
++            config[".bps_defined.submitPath"],
++        )
+diff -ruN /opt/pristine/workspace/ctrl_bps_htcondor/python/lsst/ctrl/bps/htcondor/lssthtc.py ./python/lsst/ctrl/bps/htcondor/lssthtc.py
+--- /opt/pristine/workspace/ctrl_bps_htcondor/python/lsst/ctrl/bps/htcondor/lssthtc.py	2026-10-28 08:40:56.000000000 +0000
++++ ./python/lsst/ctrl/bps/htcondor/lssthtc.py	2026-10-29 19:25:29.000000000 +0000
+@@ -188,7 +188,7 @@
+     """Job used to correctly prune jobs after a subdag."""
+ 
+ 
+-HTC_QUOTE_KEYS = {"environment"}
++HTC_QUOTE_KEYS = {"environment", "arguments"}
+ HTC_VALID_JOB_KEYS = {
+     "universe",
+     "executable",
+@@ -1072,6 +1072,7 @@
+         self.graph["final_job"] = None
+         self.graph["service_job"] = None
+         self.graph["submit_options"] = {}
++        self.graph["write_dot"] = False
+ 
+     def __str__(self):
+         """Represent basic DAG info as string.
+@@ -1228,7 +1229,8 @@
+ 
+             for edge in self.edges():
+                 print(f"PARENT {edge[0]} CHILD {edge[1]}", file=fh)
+-            print(f"DOT {self.name}.dot", file=fh)
++            if self.graph["write_dot"]:
++                print(f"DOT {self.name}.dot", file=fh)
+             print(f"NODE_STATUS_FILE {self.name}.node_status", file=fh)
+ 
+             # Add bps attributes to dag submission
+@@ -2079,7 +2081,7 @@
+     return info
+ 
+ 
+-def read_dag_info(wms_path: str | os.PathLike) -> dict[str, dict[str, Any]]:
++def read_dag_info(wms_path: str | os.PathLike) -> tuple[Path, dict[str, dict[str, Any]]]:
+     """Read custom DAGMan job information from the file.
+ 
+     Parameters
+@@ -2089,6 +2091,8 @@
+ 
+     Returns
+     -------
++    filename : `pathlib.Path`
++        Path to the file with the DAGMan job info.
+     dag_info : `dict` [`str`, `dict` [`str`, `~typing.Any`]]
+         HTCondor job information.
+ 
+@@ -2108,7 +2112,7 @@
+             dag_info = json.load(fh)
+     except (OSError, PermissionError) as exc:
+         _LOG.debug("Retrieving DAGMan job information failed: %s", exc)
+-    return dag_info
++    return filename, dag_info
+ 
+ 
+ def write_dag_info(filename, dag_info):
+@@ -2120,6 +2124,11 @@
+         Name of the file where the information will be stored.
+     dag_info : `dict` [`str` `dict` [`str`, `~typing.Any`]]
+         Information about the DAGMan job.
++
++    Returns
++    -------
++    filename : `str`
++        Name of the file where the information was stored.
+     """
+     schedd_name = next(iter(dag_info))
+     dag_id = next(iter(dag_info[schedd_name]))
+@@ -2132,6 +2141,7 @@
+             json.dump(info, fh)
+     except (KeyError, OSError, PermissionError) as exc:
+         _LOG.debug("Persisting DAGMan job information failed: %s", exc)
++    return filename
+ 
+ 
+ def htc_tweak_log_info(wms_path: str | Path, job: dict[str, Any]) -> None:
+diff -ruN /opt/pristine/workspace/ctrl_bps_htcondor/python/lsst/ctrl/bps/htcondor/prepare_utils.py ./python/lsst/ctrl/bps/htcondor/prepare_utils.py
+--- /opt/pristine/workspace/ctrl_bps_htcondor/python/lsst/ctrl/bps/htcondor/prepare_utils.py	2026-10-28 08:40:56.000000000 +0000
++++ ./python/lsst/ctrl/bps/htcondor/prepare_utils.py	2026-10-29 19:48:05.000000000 +0000
+@@ -35,9 +35,12 @@
+ from pathlib import Path
+ from typing import Any, cast
+ 
++import htcondor
++
+ from lsst.ctrl.bps import (
+     BpsConfig,
+     GenericWorkflow,
++    GenericWorkflowFile,
+     GenericWorkflowGroup,
+     GenericWorkflowJob,
+     GenericWorkflowNodeType,
+@@ -51,6 +54,8 @@
+     _update_dicts,
+     condor_status,
+     htc_escape,
++    read_dag_info,
++    write_dag_info,
+ )
+ 
+ _LOG = logging.getLogger(__name__)
+@@ -98,8 +103,6 @@
+         "should_transfer_files": "YES",
+         "when_to_transfer_output": "ON_EXIT_OR_EVICT",
+         "transfer_output_files": '""',  # Set to empty string to disable
+-        "transfer_executable": "False",
+-        "getenv": "True",
+         # Exceeding memory sometimes triggers SIGBUS or SIGSEGV error. Tell
+         # htcondor to put on hold any jobs which exited by a signal. If
+         # executed in a bash script, like finalJob, the signals will become
+@@ -266,34 +269,7 @@
+         jobcmds["concurrency_limit"] = gwjob.concurrency_limit
+ 
+     # Handle command line
+-    if gwjob.executable.transfer_executable:
+-        jobcmds["transfer_executable"] = "True"
+-        jobcmds["executable"] = gwjob.executable.src_uri
+-    else:
+-        jobcmds["executable"] = _fix_env_var_syntax(gwjob.executable.src_uri)
+-
+-    if gwjob.arguments:
+-        arguments = gwjob.arguments
+-        arguments = _replace_cmd_vars(arguments, gwjob)
+-        arguments = _replace_wms_vars(arguments)
+-        arguments = _replace_file_vars(cached_vals["bpsUseShared"], arguments, generic_workflow, gwjob)
+-        arguments = _fix_env_var_syntax(arguments)
+-        jobcmds["arguments"] = arguments
+-
+-    if gwjob.environment:
+-        env_str = ""
+-        for name, value in gwjob.environment.items():
+-            if isinstance(value, str):
+-                value2 = _replace_cmd_vars(value, gwjob)
+-                value2 = _replace_wms_vars(value)
+-                value2 = _fix_env_var_syntax(value2)
+-                value2 = htc_escape(value2)
+-                env_str += f"{name}='{value2}' "  # Add single quotes to allow internal spaces
+-            else:
+-                env_str += f"{name}={value} "
+-
+-        # Process above added one trailing space
+-        jobcmds["environment"] = env_str.rstrip()
++    jobcmds.update(_translate_command_line(cached_vals, generic_workflow, gwjob))
+ 
+     # Add extra "pass-thru" job commands
+     if gwjob.profile:
+@@ -305,6 +281,139 @@
+     return jobcmds
+ 
+ 
++def _translate_command_line(cached_vals, generic_workflow, gwjob):
++    """Translate the job's command line into submit commands.
++
++    Parameters
++    ----------
++    cached_vals : `dict` [`str`, `~typing.Any`]
++        Config values common to jobs with same site or label.
++    generic_workflow : `lsst.ctrl.bps.GenericWorkflow`
++        Generic workflow that contains job to being converted.
++    gwjob : `lsst.ctrl.bps.GenericWorkflowJob`
++        Generic workflow job to be converted.
++
++    Returns
++    -------
++    jobcmds : `dict` [`str`, `~typing.Any`]
++        Submit file commands describing the job's command line.
++    """
++    jobcmds = {}
++
++    # Whether the plugin assembles the job's command line.  Defaults match
++    # the values gathered by _gather_label_values.
++    make_command = cached_vals.get("bpsMakeCommand", True)
++    use_htc_environment = cached_vals.get("bpsUseHTCEnvironment", make_command)
++
++    if make_command:
++        # HTCondor is responsible for putting the command line together.
++        if gwjob.executable.transfer_executable:
++            jobcmds["transfer_executable"] = "True"
++            jobcmds["executable"] = gwjob.executable.src_uri
++        else:
++            jobcmds["transfer_executable"] = "False"
++            jobcmds["executable"] = _fix_env_var_syntax(gwjob.executable.src_uri)
++
++        if gwjob.arguments:
++            arguments = gwjob.arguments
++            arguments = _replace_cmd_vars(arguments, gwjob)
++            arguments = _replace_wms_vars(arguments)
++            arguments = _replace_file_vars(cached_vals["bpsUseShared"], arguments, generic_workflow, gwjob)
++            arguments = _fix_env_var_syntax(arguments)
++            jobcmds["arguments"] = arguments
++
++        # Lift the submitting user's environment into the job.
++        jobcmds["getenv"] = "True"
++    else:
++        # Job runs its command line inside a bash shell.
++        job_command = _translate_executable(generic_workflow, gwjob)
++
++        if gwjob.arguments:
++            arguments = gwjob.arguments
++            arguments = _replace_cmd_vars(arguments, gwjob)
++            arguments = _replace_wms_vars(arguments)
++            arguments = _replace_file_vars(cached_vals["bpsUseShared"], arguments, generic_workflow, gwjob)
++            arguments = _fix_env_var_syntax(arguments, use_bash=True)
++            job_command = f"{job_command} {arguments}"
++
++        # Single quotes are needed to keep the command line together since
++        # newlines are removed from the payload command.
++        command = cached_vals.get("payloadCommand", "").replace("\n", "")
++        if use_htc_environment:
++            exports = ""
++        else:
++            exports = "".join(f"export {var}; " for var in _translate_environment(gwjob))
++        command = command.replace("{gwjobExports}", exports).replace("{gwjobCommand}", job_command)
++
++        jobcmds["executable"] = "/bin/bash"
++        jobcmds["transfer_executable"] = "False"
++        jobcmds["arguments"] = f"-c '{command}'"
++
++    if gwjob.environment and use_htc_environment:
++        jobcmds["environment"] = " ".join(_translate_environment(gwjob))
++
++    return jobcmds
++
++
++def _translate_executable(generic_workflow, gwjob):
++    """Translate the job's executable into a shell command.
++
++    An executable which has to be transferred by the WMS is added to the
++    job's input files and run from the job's working directory.
++
++    Parameters
++    ----------
++    generic_workflow : `lsst.ctrl.bps.GenericWorkflow`
++        Generic workflow that contains job to being converted.
++    gwjob : `lsst.ctrl.bps.GenericWorkflowJob`
++        Generic workflow job to be converted.
++
++    Returns
++    -------
++    command : `str`
++        Command to use to run the job's executable.
++    """
++    if not gwjob.executable.transfer_executable:
++        return _fix_env_var_syntax(gwjob.executable.src_uri, use_bash=True)
++
++    # The file needs to be part of the job's input files so that it is
++    # transferred into the job's working directory.
++    gwfile = GenericWorkflowFile(
++        name=gwjob.executable.name,
++        src_uri=gwjob.executable.src_uri,
++        wms_transfer=True,
++    )
++    generic_workflow.add_file(gwfile)
++    generic_workflow.add_job_inputs(gwjob.name, [gwfile])
++
++    filename = Path(gwjob.executable.src_uri).name
++    return f"chmod u+x {filename}; ./{filename}"
++
++
++def _translate_environment(gwjob):
++    """Translate the job's environment into NAME='value' pairs.
++
++    Parameters
++    ----------
++    gwjob : `lsst.ctrl.bps.GenericWorkflowJob`
++        Generic workflow job to be converted.
++
++    Returns
++    -------
++    environment : `list` [`str`]
++        Environment variable names and values in ``NAME='value'`` format.
++    """
++    environment = []
++    for name, value in gwjob.environment.items():
++        if isinstance(value, str):
++            value = _replace_cmd_vars(value, gwjob)
++            value = _replace_wms_vars(value)
++            value = _fix_env_var_syntax(value, use_bash=True)
++            value = htc_escape(value)
++        environment.append(f"{name}='{value}'")
++    return environment
++
++
+ def _translate_dag_cmds(gwjob):
+     """Translate job values into DAGMan commands.
+ 
+@@ -333,13 +442,16 @@
+     return dagcmds
+ 
+ 
+-def _fix_env_var_syntax(oldstr):
+-    """Change ENV place holders to HTCondor Env var syntax.
++def _fix_env_var_syntax(oldstr, use_bash=False):
++    """Change ENV place holders to environment variable syntax.
+ 
+     Parameters
+     ----------
+     oldstr : `str`
+         String in which environment variable syntax is to be fixed.
++    use_bash : `bool`, optional
++        Whether to use the shell syntax (``${NAME}``) instead of the HTCondor
++        submit file syntax (``$ENV(NAME)``).  Defaults to False.
+ 
+     Returns
+     -------
+@@ -348,7 +460,8 @@
+     """
+     newstr = oldstr
+     for key in re.findall(r"<ENV:([^>]+)>", oldstr):
+-        newstr = newstr.replace(rf"<ENV:{key}>", f"$ENV({key})")
++        replacement = f"${{{key}}}" if use_bash else f"$ENV({key})"
++        newstr = newstr.replace(rf"<ENV:{key}>", replacement)
+     return newstr
+ 
+ 
+@@ -577,11 +690,6 @@
+         additional_expr,
+     )
+ 
+-    # ctrl_bps sets multiplier to None in the GenericWorkflow if
+-    # memoryMultiplier <= 1, but checking value just in case.
+-    if (not multiplier or multiplier <= 1) and not additional_expr:
+-        return ""
+-
+     # Job ClassAds attributes 'HoldReasonCode' and 'HoldReasonSubCode' are
+     # UNDEFINED if job is not HELD (i.e. when 'JobStatus' is not 5).
+     # The special comparison operators ensure that all comparisons below will
+@@ -595,6 +703,9 @@
+     is_held = "JobStatus == 5"
+     is_retry_allowed = "NumJobStarts <= JobMaxRetries"
+ 
++    # A job can be held because its output file(s) could not be transferred.
++    is_output_transfer_failure = "HoldReasonCode =?= 12"
++
+     mem_expr = ""
+     if memory and multiplier and multiplier > 1 and limit:
+         was_mem_exceeded = (
+@@ -609,13 +720,14 @@
+         # Never auto release a job held by user.
+         user_expr = f"HoldReasonCode =!= 1 && {additional_expr}"
+ 
+-    expr = f"{is_held} && {is_retry_allowed}"
+-    if user_expr and mem_expr:
+-        expr += f" && ({mem_expr} || {user_expr})"
+-    elif user_expr:
+-        expr += f" && {user_expr}"
++    expr = f"{is_held} && {is_retry_allowed} && ({is_output_transfer_failure}"
++    if mem_expr and user_expr:
++        expr += f" || ({mem_expr}) || ({user_expr})"
+     elif mem_expr:
+-        expr += f" && {mem_expr}"
++        expr += f" || {mem_expr}"
++    elif user_expr:
++        expr += f" || {user_expr}"
++    expr += ")"
+ 
+     return expr
+ 
+@@ -707,30 +819,32 @@
+     return expr
+ 
+ 
+-def _gather_site_values(config, compute_site):
+-    """Gather values specific to given site.
++def _search_memory_limit(config, search_opts):
++    """Determine the hard limit for the memory requirement.
++
++    If not defined in the configuration, the limit is searched for in the
++    HTCondor pool (largest memory of the machines matching the execute
++    machines pattern).
+ 
+     Parameters
+     ----------
+     config : `lsst.ctrl.bps.BpsConfig`
+         BPS configuration that includes necessary submit/runtime
+         information.
+-    compute_site : `str`
+-        Compute site name.
++    search_opts : `dict` [`str`, `~typing.Any`]
++        Search options to use while searching the configuration.
+ 
+     Returns
+     -------
+-    site_values : `dict` [`str`, `~typing.Any`]
+-        Values specific to the given site.
++    limit : `int`
++        Memory limit in MB. Zero if it could not be determined.
+     """
+-    site_values = {"attrs": {}, "profile": {}}
+-    search_opts = {}
+-    if compute_site:
+-        search_opts["curvals"] = {"curr_site": compute_site}
++    search_opts = dict(search_opts)
+ 
+-    # Determine the hard limit for the memory requirement.
+     found, limit = config.search("memoryLimit", opt=search_opts)
+     if not found:
++        limit = 0
++
+         search_opts["default"] = DEFAULT_HTC_EXEC_PATT
+         _, patt = config.search("executeMachinesPattern", opt=search_opts)
+         del search_opts["default"]
+@@ -739,16 +853,47 @@
+         # by definition, they cannot have more memory than
+         # the partitionable slot they are the part of.
+         constraint = f'SlotType != "Dynamic" && regexp("{patt}", Machine)'
+-        pool_info = condor_status(constraint=constraint)
++        try:
++            pool_info = condor_status(constraint=constraint)
++        except (htcondor.HTCondorLocateError, RuntimeError) as exc:
++            _LOG.debug("Could not query the HTCondor pool for the memory limit: %s", exc)
++            pool_info = {}
+         try:
+             limit = max(int(info["TotalSlotMemory"]) for info in pool_info.values())
+         except ValueError:
+             _LOG.debug("No execute machine in the pool matches %s", patt)
++
+     if limit:
+         config[".bps_defined.memory_limit"] = limit
+ 
+-    _, site_values["bpsUseShared"] = config.search("bpsUseShared", opt={"default": False})
+-    site_values["memoryLimit"] = limit
++    return limit
++
++
++def _gather_site_values(config, compute_site):
++    """Gather values specific to given site.
++
++    Parameters
++    ----------
++    config : `lsst.ctrl.bps.BpsConfig`
++        BPS configuration that includes necessary submit/runtime
++        information.
++    compute_site : `str`
++        Compute site name.
++
++    Returns
++    -------
++    site_values : `dict` [`str`, `~typing.Any`]
++        Values specific to the given site.
++    """
++    site_values = {"attrs": {}, "profile": {}}
++    search_opts = {}
++    if compute_site:
++        search_opts["curvals"] = {"curr_site": compute_site}
++
++    # Determine the hard limit for the memory requirement.
++    site_values["memoryLimit"] = _search_memory_limit(config, search_opts)
++
++    _, site_values["bpsUseShared"] = config.search("bpsUseShared", opt={"default": False, **search_opts})
+ 
+     found, value = config.search("accountingGroup", opt=search_opts)
+     if found:
+@@ -780,6 +925,9 @@
+ def _gather_label_values(config: BpsConfig, label: str) -> dict[str, Any]:
+     """Gather values specific to given job label.
+ 
++    The values are looked up using the label's search options so that a value
++    defined for the compute site takes precedence over a global one.
++
+     Parameters
+     ----------
+     config : `lsst.ctrl.bps.BpsConfig`
+@@ -795,38 +943,87 @@
+     """
+     values: dict[str, Any] = {"attrs": {}, "profile": {}}
+ 
+-    search_opts = {}
+-    profile_key = ""
+-    if label == "finalJob" and "finalJob" in config:
+-        search_opts["searchobj"] = config["finalJob"]
+-        profile_key = ".finalJob.profile.condor"
+-    elif label in config["cluster"]:
+-        search_opts["curvals"] = {"curr_cluster": label}
+-        profile_key = f".cluster.{label}.profile.condor"
+-    elif label in config["pipetask"]:
+-        search_opts["curvals"] = {"curr_pipetask": label}
+-        profile_key = f".pipetask.{label}.profile.condor"
++    search_opts = config.get_search_opts(label)
++    compute_site = search_opts["curvals"].get("curr_site")
++
++    profile_key = _get_profile_key(config, label)
++    if profile_key and profile_key in config:
++        profile_opts = dict(search_opts)
++        profile_opts["searchobj"] = config[profile_key]
++        profile_opts["replaceVars"] = True
++        for subkey in config[profile_key]:
++            if subkey.startswith("+"):
++                _, val = config.search(subkey, opt=profile_opts)
++                values["attrs"][subkey[1:]] = val
++            else:
++                _, val = config.search(subkey, opt=profile_opts)
++                values["profile"][subkey] = val
+ 
+     found, value = config.search("releaseExpr", opt=search_opts)
+     if found:
+         values["releaseExpr"] = value
+ 
+-    found, value = config.search("overwriteJobFiles", opt=search_opts)
++    _, values["overwriteJobFiles"] = config.search("overwriteJobFiles", opt={"default": True, **search_opts})
++
++    _, values["bpsUseShared"] = config.search("bpsUseShared", opt={"default": False, **search_opts})
++
++    limit = _search_memory_limit(config, search_opts)
++    if limit:
++        values["memoryLimit"] = limit
++
++    found, value = config.search("nodeset", opt=search_opts)
+     if found:
+-        values["overwriteJobFiles"] = value
+-    else:
+-        values["overwriteJobFiles"] = True
++        values["nodeset"] = value
+ 
+-    if profile_key and profile_key in config:
+-        for subkey, val in config[profile_key].items():
+-            if subkey.startswith("+"):
+-                values["attrs"][subkey[1:]] = val
+-            else:
+-                values["profile"][subkey] = val
++    _, values["bpsMakeCommand"] = config.search("bpsMakeCommand", opt={"default": True, **search_opts})
++
++    found, value = config.search("bpsUseHTCEnvironment", opt=search_opts)
++    values["bpsUseHTCEnvironment"] = value if found else values["bpsMakeCommand"]
+ 
++    if not values["bpsMakeCommand"]:
++        found, value = config.search(
++            "payloadCommand", opt={"skipNames": ["gwjobCommand", "gwjobExports"], **search_opts}
++        )
++        if found:
++            values["payloadCommand"] = value
++
++    # Add any other values defined for the compute site (e.g. setupEnv).
++    if compute_site:
++        site_section = config[f".site.{compute_site}"]
++        if site_section:
++            for key in site_section:
++                if key not in values:
++                    _, values[key] = config.search(key, opt=search_opts)
++
++    _LOG.debug("label values = %s", values)
+     return values
+ 
+ 
++def _get_profile_key(config: BpsConfig, label: str) -> str:
++    """Determine the config path of the label's condor profile section.
++
++    Parameters
++    ----------
++    config : `lsst.ctrl.bps.BpsConfig`
++        BPS configuration.
++    label : `str`
++        GenericWorkflowJob label.
++
++    Returns
++    -------
++    profile_key : `str`
++        Path to the label's ``profile.condor`` section. Empty string if the
++        label is not a section of the configuration.
++    """
++    if label in config["cluster"]:
++        return f".cluster.{label}.profile.condor"
++    if label in config["pipetask"]:
++        return f".pipetask.{label}.profile.condor"
++    if label in config:
++        return f".{label}.profile.condor"
++    return ""
++
++
+ def _group_to_subdag(
+     config: BpsConfig, generic_workflow_group: GenericWorkflowGroup, out_prefix: str
+ ) -> HTCJob:
+@@ -917,6 +1114,10 @@
+         }
+     )
+ 
++    # Whether condor_dagman should output a DOT representation of the DAG.
++    _, save_dot = config.search("saveHTCdot", opt={"default": False})
++    dag.graph["write_dot"] = save_dot
++
+     _, tmp_template = config.search("subDirTemplate", opt={"replaceVars": False, "default": ""})
+     if isinstance(tmp_template, str):
+         subdir_template = defaultdict(lambda: tmp_template)
+@@ -929,7 +1130,7 @@
+     # Note: Can't use get_job_by_label because those only include payload jobs.
+     for job_name in generic_workflow:
+         gwjob = generic_workflow.get_job(job_name)
+-        if gwjob.node_type == GenericWorkflowNodeType.PAYLOAD:
++        if gwjob.node_type in [GenericWorkflowNodeType.PAYLOAD, GenericWorkflowNodeType.LAZY_GROUP]:
+             gwjob = cast(GenericWorkflowJob, gwjob)
+             if gwjob.compute_site not in site_values:
+                 site_values[gwjob.compute_site] = _gather_site_values(config, gwjob.compute_site)
+@@ -944,6 +1145,14 @@
+                 gwjob,
+                 out_prefix,
+             )
++            if gwjob.node_type == GenericWorkflowNodeType.LAZY_GROUP:
++                # Remember which job generates the sub-workflow so that the
++                # sub-workflow can add itself to this workflow's summary.
++                sub_workflow_name = generic_workflow.run_attrs.get("bps_run", "")
++                mapping = dag.graph["attr"].get("bps_lazy_mapping", "")
++                if mapping:
++                    mapping += ";"
++                dag.add_attribs({"bps_lazy_mapping": f"{mapping}{sub_workflow_name}:{gwjob.name}"})
+         elif gwjob.node_type == GenericWorkflowNodeType.NOOP:
+             gwjob = cast(GenericWorkflowNoopJob, gwjob)
+             htc_job = HTCJob(f"wms_{gwjob.name}", label=gwjob.label)
+@@ -959,11 +1168,10 @@
+         dag.add_job(htc_job)
+ 
+     # Add job dependencies to the DAG (be careful with wms_ jobs)
++    payload_types = [GenericWorkflowNodeType.PAYLOAD, GenericWorkflowNodeType.LAZY_GROUP]
+     for job_name in generic_workflow:
+         gwjob = generic_workflow.get_job(job_name)
+-        parent_name = (
+-            gwjob.name if gwjob.node_type == GenericWorkflowNodeType.PAYLOAD else f"wms_{gwjob.name}"
+-        )
++        parent_name = gwjob.name if gwjob.node_type in payload_types else f"wms_{gwjob.name}"
+         successor_jobs = [generic_workflow.get_job(j) for j in generic_workflow.successors(job_name)]
+         children_names = []
+         if gwjob.node_type == GenericWorkflowNodeType.GROUP:
+@@ -975,7 +1183,7 @@
+                     compute_site = sjob.compute_site  # type: ignore
+                 if sjob.node_type == GenericWorkflowNodeType.GROUP and sjob.label == gwjob.label:
+                     group_children.append(f"wms_{sjob.name}")
+-                elif sjob.node_type == GenericWorkflowNodeType.PAYLOAD:
++                elif sjob.node_type in payload_types:
+                     children_names.append(sjob.name)
+                 else:
+                     children_names.append(f"wms_{sjob.name}")
+@@ -992,7 +1200,7 @@
+                 parent_name = check_job.name
+         else:
+             for sjob in successor_jobs:
+-                if sjob.node_type == GenericWorkflowNodeType.PAYLOAD:
++                if sjob.node_type in payload_types:
+                     children_names.append(sjob.name)
+                 else:
+                     children_names.append(f"wms_{sjob.name}")
+@@ -1027,3 +1235,92 @@
+         raise TypeError(f"Invalid type for GenericWorkflow.get_final() results ({type(final)})")
+ 
+     return dag
++
++
++def _update_job_summary(subworkflow_name: str, subworkflow_summary: str, submit_path: str) -> None:
++    """Add a sub-workflow's job summary to its parent workflow's summary.
++
++    The parent workflow's DAGMan job information is read from the file in the
++    given submit directory, updated with the given summary, and then written
++    back to the same file.
++
++    Parameters
++    ----------
++    subworkflow_name : `str`
++        Name of the sub-workflow.
++    subworkflow_summary : `str`
++        Job summary (<label>:<count>[;<label>:<count>]*) of the sub-workflow.
++    submit_path : `str`
++        Directory with the parent workflow's HTCondor files.
++    """
++    filename, schedd_dag_info = read_dag_info(submit_path)
++
++    for dag_info in schedd_dag_info.values():
++        for dag_ad in dag_info.values():
++            summary = dag_ad.get("bps_job_summary", "")
++
++            # A lazy group node generates the sub-workflow, so put the
++            # sub-workflow's summary right after the job which created it.
++            generating_job = _find_generating_job(dag_ad.get("bps_lazy_mapping", ""), subworkflow_name)
++            if generating_job:
++                summary = _insert_after_entry(summary, generating_job, subworkflow_summary)
++            elif summary:
++                summary = f"{summary};{subworkflow_summary}"
++            else:
++                summary = subworkflow_summary
++
++            dag_ad["bps_job_summary"] = summary
++
++    write_dag_info(filename, schedd_dag_info)
++    _LOG.debug("Updated DAGMan job information in %s", filename)
++
++
++def _find_generating_job(lazy_mapping: str, subworkflow_name: str) -> str:
++    """Find the job which generates the given sub-workflow.
++
++    Parameters
++    ----------
++    lazy_mapping : `str`
++        Mapping of sub-workflow names to the jobs generating them.  Each
++        entry has the format ``<sub-workflow name>:<generating job name>``.
++    subworkflow_name : `str`
++        Name of the sub-workflow.
++
++    Returns
++    -------
++    generating_job : `str`
++        Name of the job generating the sub-workflow.  Empty string if the
++        mapping does not name the given sub-workflow.
++    """
++    for entry in lazy_mapping.split(";"):
++        if entry.startswith(f"{subworkflow_name}:"):
++            return entry.split(":", 1)[1]
++    return ""
++
++
++def _insert_after_entry(summary: str, label: str, addition: str) -> str:
++    """Insert an addition into a summary right after the given label's entry.
++
++    Parameters
++    ----------
++    summary : `str`
++        Job summary (<label>:<count>[;<label>:<count>]*).
++    label : `str`
++        Label of the entry after which the addition is inserted.
++    addition : `str`
++        Job summary to insert.
++
++    Returns
++    -------
++    summary : `str`
++        Updated job summary.
++    """
++    for idx, entry in enumerate(summary.split(";")):
++        if entry.split(":")[0] == label:
++            entries = summary.split(";")
++            entries.insert(idx + 1, addition)
++            return ";".join(entries)
++
++    if summary:
++        return f"{summary};{addition}"
++    return addition
+diff -ruN /opt/pristine/workspace/ctrl_bps_htcondor/python/lsst/ctrl/bps/htcondor/report_utils.py ./python/lsst/ctrl/bps/htcondor/report_utils.py
+--- /opt/pristine/workspace/ctrl_bps_htcondor/python/lsst/ctrl/bps/htcondor/report_utils.py	2026-10-28 08:40:56.000000000 +0000
++++ ./python/lsst/ctrl/bps/htcondor/report_utils.py	2026-10-29 19:29:47.000000000 +0000
+@@ -330,9 +330,7 @@
+         if "bps_run" not in job:
+             _add_run_info(wms_path, job)
+ 
+-        message = htc_check_dagman_output(wms_path)
+-        if message:
+-            messages.append(message)
++        _add_dagman_output_messages(wms_path, messages)
+         _LOG.debug(
+             "_get_info: id = %s, total_jobs = %s", wms_workflow_id, jobs[wms_workflow_id]["total_jobs"]
+         )
+@@ -347,7 +345,7 @@
+         # (instead of sneakily using HTCondor's one), the lack of that file
+         # should be treated as seriously as lack of any other file.
+         try:
+-            job_info = read_dag_info(wms_path)
++            _, job_info = read_dag_info(wms_path)
+         except FileNotFoundError as exc:
+             message = f"Warn: Some information may not be available: {exc}"
+             messages.append(message)
+@@ -359,9 +357,7 @@
+         message = f"Could not find HTCondor files in '{wms_path}' ({err})"
+         _LOG.debug(message)
+         messages.append(message)
+-        message = htc_check_dagman_output(wms_path)
+-        if message:
+-            messages.append(message)
++        _add_dagman_output_messages(wms_path, messages)
+         wms_workflow_id = MISSING_ID
+         jobs = {}
+ 
+@@ -375,6 +371,28 @@
+     return wms_workflow_id, jobs, message
+ 
+ 
++def _add_dagman_output_messages(wms_path: str | os.PathLike, messages: list[str]) -> None:
++    """Add any error messages found in the DAGMan output file to messages.
++
++    Missing DAGMan output file is not treated as a serious error since
++    a report should still be created for whatever information is available.
++
++    Parameters
++    ----------
++    wms_path : `str` or `os.PathLike`
++        Directory containing HTCondor files.
++    messages : `list` [`str`]
++        Messages to be printed with the report.
++    """
++    try:
++        message = htc_check_dagman_output(wms_path)
++    except FileNotFoundError as exc:
++        _LOG.debug("DAGMan standard output file missing: %s", exc)
++        return
++    if message:
++        messages.append(message)
++
++
+ def _create_detailed_report_from_jobs(
+     wms_workflow_id: str, jobs: dict[str, dict[str, Any]]
+ ) -> dict[str, WmsRunReport]:
+@@ -407,6 +425,7 @@
+         campaign=dag_ad.get("bps_campaign", "MISS"),
+         payload=dag_ad.get("bps_payload", "MISS"),
+         operator=_get_owner(dag_ad),
++        site=dag_ad.get("bps_runsite", "MISS"),
+         run_summary=_get_run_summary(dag_ad),
+         state=_htc_status_to_wms_state(dag_ad),
+         total_number_jobs=0,
+@@ -576,6 +595,7 @@
+                 campaign=job.get("bps_campaign", "MISS"),
+                 payload=job.get("bps_payload", "MISS"),
+                 operator=_get_owner(job),
++                site=job.get("bps_runsite", "MISS"),
+                 run_summary=_get_run_summary(job),
+                 state=_htc_status_to_wms_state(job),
+                 jobs=[],

@@ -1,0 +1,106 @@
+{
+  "uuid": "9661e446-c100-57e0-946c-7e73315dc5c8",
+  "dataset_id": "multirepo-tasks",
+  "task": "CrossRepo",
+  "task_type": "crossrepo",
+  "language": "go",
+  "test_lang": "go",
+  "user": "evcc-io",
+  "repo": "evcc",
+  "github": "https://github.com/evcc-io/evcc",
+  "workdir": "evcc",
+  "base_ref": "master",
+  "tests_verified": true,
+  "test_extraction_notes": "go_pattern_ok",
+  "problem_statement": "# Forward unknown Modbus function codes through the proxy\n\n## Description\n\nevcc's Modbus proxy sits between a client and a device and implements the ordinary Modbus requests:\nreading and writing coils, discrete inputs, holding and input registers. Anything else it answers with\nan \"illegal function\" exception, because the proxy server it is built on only ever asked it about the\nfunction codes it knows. Several inverters need more than that — Huawei's optimizer data arrives under a\nvendor-specific function code, for instance — so a client that speaks to the device through the proxy\ncannot reach those registers at all, even though the proxy holds the only connection to the device.\n\nThe proxy server library in the read-only reference repository next to this checkout has grown an\noptional way to hand a request the server itself does not implement to its host, at a revision this\nmodule does not yet require. Use it: let the proxy pass such a request on to the device and return the\ndevice's answer.\n\n## Expected Behavior\n\n- The module's requirement on `github.com/andig/mbserver` in `go.mod` moves to the revision checked out\n  in the workspace (a requirement change, not a `replace` directive), with `go.sum` in step. The\n  workspace is offline; Go resolves that revision from its local module cache.\n- The proxy accepts a request whose function code it does not implement itself and forwards it to the\n  device, returning the device's response data unchanged to the client.\n- The forwarding goes through a new `SendRaw()` method of the Modbus connection helper in\n  `util/modbus`, which sends one request with the given function code and data and returns the\n  device's response data.\n- Forwarding is a write path, because an unknown function code may change the device: it happens only\n  when the proxy is not read-only. Under either read-only setting the proxy answers \"illegal function\"\n  and records the refusal in its trace log, as its other denied writes do.\n- Only a Modbus TCP connection to the device can carry such a request; RTU framing would require\n  knowing the response length of every function code. For any other connection the proxy answers\n  \"illegal function\" as well, and `SendRaw()` reports that case as its own error so the proxy can tell\n  it apart from a device error.\n- A forwarded request is sent once. The retry that the proxy's ordinary reads use must not apply to it,\n  because resending a write is not safe.\n- When the device answers with a Modbus exception, the client receives that exception code unchanged,\n  including vendor-specific codes such as Huawei's 0x80, and the connection to the device stays open\n  and usable for the next request. With the updated `mbserver`, a device exception for one of the\n  standard function codes the proxy implements also reaches the client unchanged; until now it became\n  a server device failure.\n- A response that is neither the answer to the request's own function code nor a well-formed exception\n  for it is an error, not data handed back to the client.\n- Request data larger than a single Modbus PDU can carry is refused before anything is sent — the\n  device must see no request at all — and the error says what the limit is.\n- The sample configuration gains a comment next to the proxy's existing read-only option saying that\n  function codes the proxy does not implement may write and are only forwarded when it is not\n  read-only, for Modbus TCP devices.\n- Nothing else about the proxy, the connection helper or the rest of evcc changes.\n\nThe optional handler the proxy server offers, and the request type it passes in, are defined in the\nread-only reference repository `andig/mbserver` at its pinned, unreleased commit; this module's `go.mod`\nstill names an older revision. Read it before you change evcc, to build against the exact definitions\nit depends on.\n\nKeep every Go file you change `gofmt`-formatted, the packages you change building, and `go vet`\nreporting nothing new for them. Run the tests of the packages you change before you finish. The\nrepository's root package embeds web assets that this checkout does not carry, so it cannot be built\nfrom source here; build the packages you change instead.\n\nThe repository is at `evcc`, checked out at commit\n`6ba94d3e378ab401a4322a054810d148f27ce6a9`.\n\n---\n\n## Workspace\n\nThe following repositories are pre-installed in your workspace and available for import:\n\n| Repository | Path |\n|---|---|\n| `evcc-io/evcc` | `evcc` |\n| `andig/mbserver` | `mbserver` |\n\nConsult `mbserver` to determine the exact definitions the target expects. Do not modify anything under that checkout, and do not edit tests or fixtures.\n",
+  "problem_statement_source": "instruction_md",
+  "pr_title": "Modbus proxy: forward unknown function codes",
+  "pr_merged_at": "2026-10-17T10:08:34Z",
+  "license": "MIT",
+  "extraction_ts": "2026-10-21T00:00:00Z",
+  "harness_stage": "input-bundle",
+  "needs_stages": [
+    "difficulty_band",
+    "human_review"
+  ],
+  "FAIL_TO_PASS": [
+    "server/modbus/proxy_test.go::TestRawFunctionCodes",
+    "server/modbus/proxy_test.go::TestVendorExceptionPassedThrough",
+    "server/modbus/proxy_test.go::TestRawConcurrentClients",
+    "util/modbus/connection_test.go::TestSendRawNotRetried",
+    "util/modbus/connection_test.go::TestSendRawExceptionKeepsConnection",
+    "util/modbus/connection_test.go::TestSendRawInvalidResponse",
+    "util/modbus/connection_test.go::TestSendRawUnsupported",
+    "util/modbus/connection_test.go::TestSendRawTooLong"
+  ],
+  "PASS_TO_PASS": [
+    "server/modbus/proxy_test.go::TestConcurrentRead",
+    "server/modbus/proxy_test.go::TestReadCoils",
+    "server/modbus/proxy_test.go::TestUpstreamTimeout",
+    "util/modbus/connection_test.go::TestReadReissuesAfterPeerClose"
+  ],
+  "load_bearing_fact": "andig/mbserver's optional raw-request handler - the RawRequestHandler interface and the RawRequest type the server passes to it (server.go:111 and :124, dispatched at :670) - first appears in commit a196e033ec3996ca04c10701dfbfc3013d25b4b2 (\"Add optional Raw handler for unknown function codes\", 2026-10-12T13:22:18Z, pseudo-version v0.0.0-20261012132218-a196e033ec39). It is absent at the base's required revision v0.0.0-20230310211055-1d29cbb5820e, and the module publishes no tagged version at all, so no release before the merge can carry it. evcc's Modbus proxy handler implements that interface to forward function codes the server does not serve itself, so with mbserver at the previous pin the proxy package does not compile (server/modbus/handler.go:174: undefined: mbserver.RawRequestHandler; :177: undefined: mbserver.RawRequest) while the base builds there; the environment leaves go.mod at the previous pin with both revisions in the offline module cache, and the requirement move is part of the work.",
+  "judge": {
+    "judge_version": "diff-judge-v2.1.0-openai",
+    "rubric_version": "quality-v1.1.0",
+    "provider": "openai",
+    "model": "gpt-6.1-sol",
+    "effort": "high",
+    "max_tokens": 12000,
+    "openai_max_tokens_field": "max_completion_tokens",
+    "openai_reasoning_effort": true,
+    "samples": 1,
+    "council": "majority",
+    "timeout_sec": 600,
+    "max_retries": 2,
+    "prompt_version": "diff-judge-prompt-v2",
+    "judged_targets": [
+      "final_diff"
+    ],
+    "trajectory_targets": [
+      "trajectory",
+      "verification_output"
+    ],
+    "caps": {
+      "tamper_zeroes_quality": true,
+      "build_failure_cap": 0.25
+    },
+    "evidence": {
+      "full_file_max_bytes": 80000,
+      "full_file_max_count": 8,
+      "diff_max_bytes": 400000,
+      "lockfile_globs": [
+        "go.sum",
+        "*.sum",
+        "package-lock.json",
+        "yarn.lock",
+        "Cargo.lock",
+        "poetry.lock",
+        "uv.lock"
+      ],
+      "exclude_full_file_dirs": [
+        "examples",
+        "tutorials",
+        "testdata",
+        "vendor"
+      ]
+    },
+    "bundle": {
+      "fingerprint": "f810774b881b8fa3",
+      "prose_digest": "2d7a993ec596ea2b7846b6fe9f9b1f1e77e9e1028be603d53b998a22ab5e9d84",
+      "evidence_version": "fenced-evidence-v2",
+      "editable_repo": "evcc",
+      "sibling_repo": "mbserver",
+      "sibling_module": "github.com/andig/mbserver",
+      "note": "fingerprint = first 16 hex of sha256(items digest of the tests/process/judge.toml criteria + prose_digest + evidence_version); prose_digest = sha256 over the solution/TRUTH.md sections Defect, Root cause, Solution shape, Ordered plan, Pitfalls, Load-bearing work, Verification"
+    },
+    "reference_paths": [
+      "server/modbus/handler.go",
+      "util/modbus/connection.go"
+    ],
+    "repo_roots": [
+      "/workspace/mbserver",
+      "/workspace/evcc"
+    ]
+  }
+}

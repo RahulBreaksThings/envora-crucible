@@ -1,0 +1,5 @@
+# Score is read from /logs/verifier/outcome.json["reward"].
+
+[[reward]]
+name = "outcome"
+aggregation = "weighted-sum"

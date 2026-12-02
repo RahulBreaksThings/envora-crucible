@@ -1,0 +1,1887 @@
+diff -ruN /opt/pristine/workspace/vuls2/AGENTS.md ./AGENTS.md
+--- /opt/pristine/workspace/vuls2/AGENTS.md	1970-01-01 00:00:00.000000000 +0000
++++ ./AGENTS.md	2026-10-29 09:00:42.000000000 +0000
+@@ -0,0 +1,46 @@
++# AGENTS.md
++
++Repository knowledge for working on vuls2.
++
++## Build / test
++
++- `go build ./...`, `go test ./...`, `gofmt -l pkg cmd`.
++- The environment is offline (`GOPROXY=off`). Dependency versions must already exist in
++  `$(go env GOMODCACHE)/cache/download`. `github.com/MaineK00n/vuls-data-update` has no tagged
++  releases, so it is pinned to a pseudo-version.
++- `pkg/detect/ospkg/ospkg_test.go` is not gofmt-clean in the upstream tree; ignore it.
++
++## Layout
++
++- `pkg/scan` converts a vuls v1 scan result into `pkg/scan/types.ScanResult`.
++- `pkg/db/session` is the storage abstraction (`Storage` interface). Only the `boltdb` backend is
++  implemented; `redis` and `rdb` are stubs returning "not implemented yet". Adding a method to
++  `Storage` therefore requires a stub in all three.
++- boltdb layout is documented in the comment block at the top of
++  `pkg/db/session/internal/boltdb/boltdb.go`. `GetEcosystems` treats every top-level bucket that is
++  not in its exclusion list as an ecosystem, so new top-level buckets must be added there.
++- `pkg/detect` dispatches per family: `pkg/detect/microsoft` for `microsoft`, `pkg/detect/ospkg`
++  otherwise, plus `pkg/detect/cpe`. `pkg/detect/util.Detect` is the shared index lookup / criteria
++  accept loop; `Request.Indexes` maps accepted version-query positions back to scan-result positions.
++
++## Detection criteria
++
++Criterion kinds come from vuls-data-update (`version`, `none-exist`, `kb`). Every place that walks or
++filters criteria must handle all of them: `pkg/db/session/internal/util.WalkCriteria` (builds the
++ecosystem index keys) and `pkg/detect/util.replaceIndexes`.
++
++Microsoft specifics:
++
++- Ecosystem is just `microsoft` (no release suffix).
++- KB criteria are indexed by KB id, version criteria by Microsoft product name.
++- Advisory product names are normalized with
++  `vuls-data-update/pkg/extract/microsoft/util.NormalizeProductName`; `pkg/detect/microsoft.rename`
++  additionally maps Windows-reported names (e.g. `Microsoft Edge`) onto advisory names.
++- A Windows host's OS release is matched as a version criterion on `ScanResult.Release` with
++  `ScanResult.Kernel.Version` (the OS build) as the version.
++
++## Test fixtures
++
++`test.PopulateDB(config, fixtureDir)` treats each child of `fixtureDir` as an extracted
++vuls-data-update repository (`datasource.json`, `data/`, and optionally `microsoftkb/`). Microsoft
++fixtures were copied from vuls-data-update's `pkg/extract/microsoft/cvrf/testdata/golden`.
+diff -ruN /opt/pristine/workspace/vuls2/go.mod ./go.mod
+--- /opt/pristine/workspace/vuls2/go.mod	2026-10-28 16:39:09.000000000 +0000
++++ ./go.mod	2026-10-29 08:45:55.000000000 +0000
+@@ -3,7 +3,7 @@
+ go 1.26
+ 
+ require (
+-	github.com/MaineK00n/vuls-data-update v0.0.0-20260303093643-b8a08531c5a9
++	github.com/MaineK00n/vuls-data-update v0.0.0-20260401073927-36c62680c94a
+ 	github.com/MakeNowJust/heredoc v1.0.0
+ 	github.com/glebarez/sqlite v1.11.0
+ 	github.com/google/go-cmp v0.7.0
+@@ -26,6 +26,7 @@
+ 
+ require (
+ 	filippo.io/edwards25519 v1.1.1 // indirect
++	github.com/MaineK00n/go-microsoft-version v0.0.0-20260325021654-1d9206bdeffc // indirect
+ 	github.com/aquasecurity/go-gem-version v0.0.0-20201115065557-8eed6fe000ce // indirect
+ 	github.com/aquasecurity/go-npm-version v0.0.2 // indirect
+ 	github.com/aquasecurity/go-pep440-version v0.0.1 // indirect
+@@ -54,14 +55,13 @@
+ 	github.com/pandatix/go-cvss v0.6.2 // indirect
+ 	github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec // indirect
+ 	github.com/rivo/uniseg v0.4.7 // indirect
+-	golang.org/x/crypto v0.48.0 // indirect
+-	golang.org/x/exp v0.0.0-20251023183803-a4bb9ffd2546 // indirect
+-	golang.org/x/sys v0.41.0 // indirect
+-	golang.org/x/term v0.40.0 // indirect
+-	golang.org/x/text v0.34.0 // indirect
++	golang.org/x/crypto v0.49.0 // indirect
++	golang.org/x/sys v0.42.0 // indirect
++	golang.org/x/term v0.41.0 // indirect
++	golang.org/x/text v0.35.0 // indirect
+ 	golang.org/x/xerrors v0.0.0-20231012003039-104605ab7028 // indirect
+-	modernc.org/libc v1.67.6 // indirect
++	modernc.org/libc v1.70.0 // indirect
+ 	modernc.org/mathutil v1.7.1 // indirect
+ 	modernc.org/memory v1.11.0 // indirect
+-	modernc.org/sqlite v1.46.1 // indirect
++	modernc.org/sqlite v1.48.0 // indirect
+ )
+diff -ruN /opt/pristine/workspace/vuls2/go.sum ./go.sum
+--- /opt/pristine/workspace/vuls2/go.sum	2026-10-28 16:41:08.000000000 +0000
++++ ./go.sum	2026-10-29 08:45:55.000000000 +0000
+@@ -1,8 +1,10 @@
+ filippo.io/edwards25519 v1.1.1 h1:YpjwWWlNmGIDyXOn8zLzqiD+9TyIlPhGFG96P39uBpw=
+ filippo.io/edwards25519 v1.1.1/go.mod h1:BxyFTGdWcka3PhytdK4V28tE5sGfRvvvRV7EaN4VDT4=
+ github.com/BurntSushi/toml v0.3.1/go.mod h1:xHWCNGjB5oqiDr8zfno3MHue2Ht5sIBksp03qcyfWMU=
+-github.com/MaineK00n/vuls-data-update v0.0.0-20260303093643-b8a08531c5a9 h1:+5LYhGv8ezwz/FhFxKa422CzTlQdaESd3Ea8UPjHe44=
+-github.com/MaineK00n/vuls-data-update v0.0.0-20260303093643-b8a08531c5a9/go.mod h1:MFFXVxikF8A9eoUO8ubtTED70swP2/wn47owYcA/9M0=
++github.com/MaineK00n/go-microsoft-version v0.0.0-20260325021654-1d9206bdeffc h1:ZeayjCT6JMMfoL9cS3w1BvBogxRi+I3QmabI8jL7+HQ=
++github.com/MaineK00n/go-microsoft-version v0.0.0-20260325021654-1d9206bdeffc/go.mod h1:GNf+Vhnxk8/pW56jsxAeFCBP0VCgVQlLIJ812UnAj9c=
++github.com/MaineK00n/vuls-data-update v0.0.0-20260401073927-36c62680c94a h1:ST1THL76CHXomu5IayrHlF4i4aGYC4+H61zTCLLC3K4=
++github.com/MaineK00n/vuls-data-update v0.0.0-20260401073927-36c62680c94a/go.mod h1:Z5HwjAz8hxTZIVaaiXfapyD/LB7/wDCHjfmZs7Cz+C0=
+ github.com/MakeNowJust/heredoc v1.0.0 h1:cXCdzVdstXyiTqTvfqk9SDHpKNjxuom+DOlyEeQ4pzQ=
+ github.com/MakeNowJust/heredoc v1.0.0/go.mod h1:mG5amYoWBHf8vpLOuehzbGGw0EHxpZZ6lCpQ4fNJ8LE=
+ github.com/aquasecurity/go-gem-version v0.0.0-20201115065557-8eed6fe000ce h1:QgBRgJvtEOBtUXilDb1MLi1p1MWoyFDXAu5DEUl5nwM=
+@@ -118,25 +120,23 @@
+ go.etcd.io/bbolt v1.4.3/go.mod h1:tKQlpPaYCVFctUIgFKFnAlvbmB3tpy1vkTnDWohtc0E=
+ go.yaml.in/yaml/v3 v3.0.4 h1:tfq32ie2Jv2UxXFdLJdh3jXuOzWiL1fo0bu/FbuKpbc=
+ go.yaml.in/yaml/v3 v3.0.4/go.mod h1:DhzuOOF2ATzADvBadXxruRBLzYTpT36CKvDb3+aBEFg=
+-golang.org/x/crypto v0.48.0 h1:/VRzVqiRSggnhY7gNRxPauEQ5Drw9haKdM0jqfcCFts=
+-golang.org/x/crypto v0.48.0/go.mod h1:r0kV5h3qnFPlQnBSrULhlsRfryS2pmewsg+XfMgkVos=
+-golang.org/x/exp v0.0.0-20251023183803-a4bb9ffd2546 h1:mgKeJMpvi0yx/sU5GsxQ7p6s2wtOnGAHZWCHUM4KGzY=
+-golang.org/x/exp v0.0.0-20251023183803-a4bb9ffd2546/go.mod h1:j/pmGrbnkbPtQfxEe5D0VQhZC6qKbfKifgD0oM7sR70=
+-golang.org/x/mod v0.32.0 h1:9F4d3PHLljb6x//jOyokMv3eX+YDeepZSEo3mFJy93c=
+-golang.org/x/mod v0.32.0/go.mod h1:SgipZ/3h2Ci89DlEtEXWUk/HteuRin+HHhN+WbNhguU=
+-golang.org/x/net v0.51.0 h1:94R/GTO7mt3/4wIKpcR5gkGmRLOuE/2hNGeWq/GBIFo=
+-golang.org/x/net v0.51.0/go.mod h1:aamm+2QF5ogm02fjy5Bb7CQ0WMt1/WVM7FtyaTLlA9Y=
++golang.org/x/crypto v0.49.0 h1:+Ng2ULVvLHnJ/ZFEq4KdcDd/cfjrrjjNSXNzxg0Y4U4=
++golang.org/x/crypto v0.49.0/go.mod h1:ErX4dUh2UM+CFYiXZRTcMpEcN8b/1gxEuv3nODoYtCA=
++golang.org/x/mod v0.33.0 h1:tHFzIWbBifEmbwtGz65eaWyGiGZatSrT9prnU8DbVL8=
++golang.org/x/mod v0.33.0/go.mod h1:swjeQEj+6r7fODbD2cqrnje9PnziFuw4bmLbBZFrQ5w=
++golang.org/x/net v0.52.0 h1:He/TN1l0e4mmR3QqHMT2Xab3Aj3L9qjbhRm78/6jrW0=
++golang.org/x/net v0.52.0/go.mod h1:R1MAz7uMZxVMualyPXb+VaqGSa3LIaUqk0eEt3w36Sw=
+ golang.org/x/sync v0.20.0 h1:e0PTpb7pjO8GAtTs2dQ6jYa5BWYlMuX047Dco/pItO4=
+ golang.org/x/sync v0.20.0/go.mod h1:9xrNwdLfx4jkKbNva9FpL6vEN7evnE43NNNJQ2LF3+0=
+ golang.org/x/sys v0.6.0/go.mod h1:oPkhp1MJrh7nUepCBck5+mAzfO9JrbApNNgaTdGDITg=
+-golang.org/x/sys v0.41.0 h1:Ivj+2Cp/ylzLiEU89QhWblYnOE9zerudt9Ftecq2C6k=
+-golang.org/x/sys v0.41.0/go.mod h1:OgkHotnGiDImocRcuBABYBEXf8A9a87e/uXjp9XT3ks=
+-golang.org/x/term v0.40.0 h1:36e4zGLqU4yhjlmxEaagx2KuYbJq3EwY8K943ZsHcvg=
+-golang.org/x/term v0.40.0/go.mod h1:w2P8uVp06p2iyKKuvXIm7N/y0UCRt3UfJTfZ7oOpglM=
+-golang.org/x/text v0.34.0 h1:oL/Qq0Kdaqxa1KbNeMKwQq0reLCCaFtqu2eNuSeNHbk=
+-golang.org/x/text v0.34.0/go.mod h1:homfLqTYRFyVYemLBFl5GgL/DWEiH5wcsQ5gSh1yziA=
+-golang.org/x/tools v0.41.0 h1:a9b8iMweWG+S0OBnlU36rzLp20z1Rp10w+IY2czHTQc=
+-golang.org/x/tools v0.41.0/go.mod h1:XSY6eDqxVNiYgezAVqqCeihT4j1U2CCsqvH3WhQpnlg=
++golang.org/x/sys v0.42.0 h1:omrd2nAlyT5ESRdCLYdm3+fMfNFE/+Rf4bDIQImRJeo=
++golang.org/x/sys v0.42.0/go.mod h1:4GL1E5IUh+htKOUEOaiffhrAeqysfVGipDYzABqnCmw=
++golang.org/x/term v0.41.0 h1:QCgPso/Q3RTJx2Th4bDLqML4W6iJiaXFq2/ftQF13YU=
++golang.org/x/term v0.41.0/go.mod h1:3pfBgksrReYfZ5lvYM0kSO0LIkAl4Yl2bXOkKP7Ec2A=
++golang.org/x/text v0.35.0 h1:JOVx6vVDFokkpaq1AEptVzLTpDe9KGpj5tR4/X+ybL8=
++golang.org/x/text v0.35.0/go.mod h1:khi/HExzZJ2pGnjenulevKNX1W67CUy0AsXcNubPGCA=
++golang.org/x/tools v0.42.0 h1:uNgphsn75Tdz5Ji2q36v/nsFSfR/9BRFvqhGBaJGd5k=
++golang.org/x/tools v0.42.0/go.mod h1:Ma6lCIwGZvHK6XtgbswSoWroEkhugApmsXyrUmBhfr0=
+ golang.org/x/xerrors v0.0.0-20200804184101-5ec99f83aff1/go.mod h1:I/5z698sn9Ka8TeJc9MKroUUfqBBauWjQqLJ2OPfmY0=
+ golang.org/x/xerrors v0.0.0-20231012003039-104605ab7028 h1:+cNy6SZtPcJQH3LJVLOSmiC7MMxXNOb3PU/VUEz+EhU=
+ golang.org/x/xerrors v0.0.0-20231012003039-104605ab7028/go.mod h1:NDW/Ps6MPRej6fsCIbMTohpP40sJ/P/vI1MoTEGwX90=
+@@ -154,18 +154,18 @@
+ gorm.io/gorm v1.31.1/go.mod h1:XyQVbO2k6YkOis7C2437jSit3SsDK72s7n7rsSHd+Gs=
+ modernc.org/cc/v4 v4.27.1 h1:9W30zRlYrefrDV2JE2O8VDtJ1yPGownxciz5rrbQZis=
+ modernc.org/cc/v4 v4.27.1/go.mod h1:uVtb5OGqUKpoLWhqwNQo/8LwvoiEBLvZXIQ/SmO6mL0=
+-modernc.org/ccgo/v4 v4.30.1 h1:4r4U1J6Fhj98NKfSjnPUN7Ze2c6MnAdL0hWw6+LrJpc=
+-modernc.org/ccgo/v4 v4.30.1/go.mod h1:bIOeI1JL54Utlxn+LwrFyjCx2n2RDiYEaJVSrgdrRfM=
+-modernc.org/fileutil v1.3.40 h1:ZGMswMNc9JOCrcrakF1HrvmergNLAmxOPjizirpfqBA=
+-modernc.org/fileutil v1.3.40/go.mod h1:HxmghZSZVAz/LXcMNwZPA/DRrQZEVP9VX0V4LQGQFOc=
++modernc.org/ccgo/v4 v4.32.0 h1:hjG66bI/kqIPX1b2yT6fr/jt+QedtP2fqojG2VrFuVw=
++modernc.org/ccgo/v4 v4.32.0/go.mod h1:6F08EBCx5uQc38kMGl+0Nm0oWczoo1c7cgpzEry7Uc0=
++modernc.org/fileutil v1.4.0 h1:j6ZzNTftVS054gi281TyLjHPp6CPHr2KCxEXjEbD6SM=
++modernc.org/fileutil v1.4.0/go.mod h1:EqdKFDxiByqxLk8ozOxObDSfcVOv/54xDs/DUHdvCUU=
+ modernc.org/gc/v2 v2.6.5 h1:nyqdV8q46KvTpZlsw66kWqwXRHdjIlJOhG6kxiV/9xI=
+ modernc.org/gc/v2 v2.6.5/go.mod h1:YgIahr1ypgfe7chRuJi2gD7DBQiKSLMPgBQe9oIiito=
+-modernc.org/gc/v3 v3.1.1 h1:k8T3gkXWY9sEiytKhcgyiZ2L0DTyCQ/nvX+LoCljoRE=
+-modernc.org/gc/v3 v3.1.1/go.mod h1:HFK/6AGESC7Ex+EZJhJ2Gni6cTaYpSMmU/cT9RmlfYY=
++modernc.org/gc/v3 v3.1.2 h1:ZtDCnhonXSZexk/AYsegNRV1lJGgaNZJuKjJSWKyEqo=
++modernc.org/gc/v3 v3.1.2/go.mod h1:HFK/6AGESC7Ex+EZJhJ2Gni6cTaYpSMmU/cT9RmlfYY=
+ modernc.org/goabi0 v0.2.0 h1:HvEowk7LxcPd0eq6mVOAEMai46V+i7Jrj13t4AzuNks=
+ modernc.org/goabi0 v0.2.0/go.mod h1:CEFRnnJhKvWT1c1JTI3Avm+tgOWbkOu5oPA8eH8LnMI=
+-modernc.org/libc v1.67.6 h1:eVOQvpModVLKOdT+LvBPjdQqfrZq+pC39BygcT+E7OI=
+-modernc.org/libc v1.67.6/go.mod h1:JAhxUVlolfYDErnwiqaLvUqc8nfb2r6S6slAgZOnaiE=
++modernc.org/libc v1.70.0 h1:U58NawXqXbgpZ/dcdS9kMshu08aiA6b7gusEusqzNkw=
++modernc.org/libc v1.70.0/go.mod h1:OVmxFGP1CI/Z4L3E0Q3Mf1PDE0BucwMkcXjjLntvHJo=
+ modernc.org/mathutil v1.7.1 h1:GCZVGXdaN8gTqB1Mf/usp1Y/hSqgI2vAGGP4jZMCxOU=
+ modernc.org/mathutil v1.7.1/go.mod h1:4p5IwJITfppl0G4sUEDtCr4DthTaT47/N3aT6MhfgJg=
+ modernc.org/memory v1.11.0 h1:o4QC8aMQzmcwCK3t3Ux/ZHmwFPzE6hf2Y5LbkRs+hbI=
+@@ -174,8 +174,8 @@
+ modernc.org/opt v0.1.4/go.mod h1:03fq9lsNfvkYSfxrfUhZCWPk1lm4cq4N+Bh//bEtgns=
+ modernc.org/sortutil v1.2.1 h1:+xyoGf15mM3NMlPDnFqrteY07klSFxLElE2PVuWIJ7w=
+ modernc.org/sortutil v1.2.1/go.mod h1:7ZI3a3REbai7gzCLcotuw9AC4VZVpYMjDzETGsSMqJE=
+-modernc.org/sqlite v1.46.1 h1:eFJ2ShBLIEnUWlLy12raN0Z1plqmFX9Qe3rjQTKt6sU=
+-modernc.org/sqlite v1.46.1/go.mod h1:CzbrU2lSB1DKUusvwGz7rqEKIq+NUd8GWuBBZDs9/nA=
++modernc.org/sqlite v1.48.0 h1:ElZyLop3Q2mHYk5IFPPXADejZrlHu7APbpB0sF78bq4=
++modernc.org/sqlite v1.48.0/go.mod h1:hWjRO6Tj/5Ik8ieqxQybiEOUXy0NJFNp2tpvVpKlvig=
+ modernc.org/strutil v1.2.1 h1:UneZBkQA+DX2Rp35KcM69cSsNES9ly8mQWD71HKlOA0=
+ modernc.org/strutil v1.2.1/go.mod h1:EHkiggD70koQxjVdSBM3JKM7k6L0FbGE5eymy9i3B9A=
+ modernc.org/token v1.1.0 h1:Xl7Ap9dKaEs5kLoOQeQmPWevfnk/DM5qcLcYlA8ys6Y=
+diff -ruN /opt/pristine/workspace/vuls2/pkg/db/session/internal/boltdb/boltdb.go ./pkg/db/session/internal/boltdb/boltdb.go
+--- /opt/pristine/workspace/vuls2/pkg/db/session/internal/boltdb/boltdb.go	2026-10-28 16:39:09.000000000 +0000
++++ ./pkg/db/session/internal/boltdb/boltdb.go	2026-10-29 09:00:07.000000000 +0000
+@@ -20,6 +20,7 @@
+ 	vulnerabilityTypes "github.com/MaineK00n/vuls-data-update/pkg/extract/types/data/vulnerability"
+ 	vulnerabilityContentTypes "github.com/MaineK00n/vuls-data-update/pkg/extract/types/data/vulnerability/content"
+ 	datasourceTypes "github.com/MaineK00n/vuls-data-update/pkg/extract/types/datasource"
++	microsoftkbTypes "github.com/MaineK00n/vuls-data-update/pkg/extract/types/microsoftkb"
+ 	sourceTypes "github.com/MaineK00n/vuls-data-update/pkg/extract/types/source"
+ 	"github.com/MaineK00n/vuls2/pkg/db/session/internal/util"
+ 	dbTypes "github.com/MaineK00n/vuls2/pkg/db/session/types"
+@@ -44,6 +45,8 @@
+ 
+ // boltdb: datasource:<Source ID> -> datasourceTypes.DataSource
+ 
++// boltdb: microsoftkb:<KB ID> -> microsoftkbTypes.KB
++
+ type Config struct {
+ 	Path string
+ 
+@@ -177,6 +180,10 @@
+ 			return errors.Wrap(err, "put vulnerability data")
+ 		}
+ 
++		if err := putMicrosoftKBs(tx, root); err != nil {
++			return errors.Wrap(err, "put microsoft kbs")
++		}
++
+ 		if err := func() error {
+ 			f, err := os.Open(filepath.Join(root, "datasource.json"))
+ 			if err != nil {
+@@ -453,6 +460,80 @@
+ 	return nil
+ }
+ 
++// putMicrosoftKBs stores the Microsoft KB dataset of an extracted repository. Only Microsoft data sources
++// ship one, so a repository without it is left as is.
++func putMicrosoftKBs(tx *bolt.Tx, root string) error {
++	switch _, err := os.Stat(filepath.Join(root, "microsoftkb")); {
++	case err == nil:
++	case errors.Is(err, fs.ErrNotExist):
++		return nil
++	default:
++		return errors.Wrapf(err, "stat %s", filepath.Join(root, "microsoftkb"))
++	}
++
++	if err := filepath.WalkDir(filepath.Join(root, "microsoftkb"), func(path string, d fs.DirEntry, err error) error {
++		if err != nil {
++			return err
++		}
++
++		if d.IsDir() || filepath.Ext(path) != ".json" {
++			return nil
++		}
++
++		f, err := os.Open(path)
++		if err != nil {
++			return errors.Wrapf(err, "open %s", path)
++		}
++		defer f.Close()
++
++		var kb microsoftkbTypes.KB
++		if err := json.UnmarshalRead(f, &kb); err != nil {
++			return errors.Wrapf(err, "unmarshal %s", path)
++		}
++
++		if err := putMicrosoftKB(tx, kb); err != nil {
++			return errors.Wrap(err, "put microsoft kb")
++		}
++
++		return nil
++	}); err != nil {
++		return errors.Wrapf(err, "walk %s", filepath.Join(root, "microsoftkb"))
++	}
++
++	return nil
++}
++
++func putMicrosoftKB(tx *bolt.Tx, kb microsoftkbTypes.KB) error {
++	if kb.KBID == "" {
++		return errors.New("kb id is empty")
++	}
++
++	mb, err := tx.CreateBucketIfNotExists([]byte("microsoftkb"))
++	if err != nil {
++		return errors.Wrapf(err, "create %q if not exists", "microsoftkb")
++	}
++
++	if bs := mb.Get([]byte(kb.KBID)); len(bs) > 0 {
++		var base microsoftkbTypes.KB
++		if err := util.Unmarshal(bs, &base); err != nil {
++			return errors.Wrapf(err, "unmarshal %q", fmt.Sprintf("microsoftkb -> %s", kb.KBID))
++		}
++		kb.Merge(base)
++	}
++	kb.Sort()
++
++	bs, err := util.Marshal(kb)
++	if err != nil {
++		return errors.Wrap(err, "marshal microsoft kb")
++	}
++
++	if err := mb.Put([]byte(kb.KBID), bs); err != nil {
++		return errors.Wrapf(err, "put %q", fmt.Sprintf("microsoftkb -> %s", kb.KBID))
++	}
++
++	return nil
++}
++
+ func (c *Connection) GetRoot(id dataTypes.RootID) (dbTypes.VulnerabilityData, error) {
+ 	var d dbTypes.VulnerabilityData
+ 	if err := c.conn.View(func(tx *bolt.Tx) error {
+@@ -578,7 +659,7 @@
+ 	if err := c.conn.View(func(tx *bolt.Tx) error {
+ 		return tx.ForEach(func(name []byte, _ *bolt.Bucket) error {
+ 			switch n := string(name); n {
+-			case "metadata", "vulnerability", "datasource":
++			case "metadata", "vulnerability", "datasource", "microsoftkb":
+ 			default:
+ 				es = append(es, ecosystemTypes.Ecosystem(name))
+ 			}
+@@ -693,6 +774,30 @@
+ 	}
+ 	return v, nil
+ }
++
++func (c *Connection) GetMicrosoftKB(kbID string) (microsoftkbTypes.KB, error) {
++	var v microsoftkbTypes.KB
++	if err := c.conn.View(func(tx *bolt.Tx) error {
++		mb := tx.Bucket([]byte("microsoftkb"))
++		if mb == nil {
++			return errors.Wrapf(dbTypes.ErrNotFoundMicrosoftKB, "%q not found", "microsoftkb")
++		}
++
++		bs := mb.Get([]byte(kbID))
++		if len(bs) == 0 {
++			return errors.Wrapf(dbTypes.ErrNotFoundMicrosoftKB, "%q not found", fmt.Sprintf("microsoftkb -> %s", kbID))
++		}
++
++		if err := util.Unmarshal(bs, &v); err != nil {
++			return errors.Wrapf(err, "unmarshal %q", fmt.Sprintf("microsoftkb -> %s", kbID))
++		}
++
++		return nil
++	}); err != nil {
++		return microsoftkbTypes.KB{}, errors.WithStack(err)
++	}
++	return v, nil
++}
+ 
+ func (c *Connection) DeleteAll() error {
+ 	return c.conn.Update(func(tx *bolt.Tx) error {
+diff -ruN /opt/pristine/workspace/vuls2/pkg/db/session/internal/boltdb/microsoftkb_test.go ./pkg/db/session/internal/boltdb/microsoftkb_test.go
+--- /opt/pristine/workspace/vuls2/pkg/db/session/internal/boltdb/microsoftkb_test.go	1970-01-01 00:00:00.000000000 +0000
++++ ./pkg/db/session/internal/boltdb/microsoftkb_test.go	2026-10-29 08:58:16.000000000 +0000
+@@ -0,0 +1,99 @@
++package boltdb_test
++
++import (
++	"errors"
++	"path/filepath"
++	"testing"
++
++	"github.com/google/go-cmp/cmp"
++	"go.etcd.io/bbolt"
++
++	microsoftkbTypes "github.com/MaineK00n/vuls-data-update/pkg/extract/types/microsoftkb"
++	microsoftkbSupersededByTypes "github.com/MaineK00n/vuls-data-update/pkg/extract/types/microsoftkb/supersededby"
++	sourceTypes "github.com/MaineK00n/vuls-data-update/pkg/extract/types/source"
++	"github.com/MaineK00n/vuls2/pkg/db/session"
++	"github.com/MaineK00n/vuls2/pkg/db/session/internal/boltdb"
++	"github.com/MaineK00n/vuls2/pkg/db/session/internal/test"
++	dbTypes "github.com/MaineK00n/vuls2/pkg/db/session/types"
++)
++
++func TestConnection_GetMicrosoftKB(t *testing.T) {
++	tests := []struct {
++		name    string
++		fixture string
++		kbID    string
++		want    microsoftkbTypes.KB
++		wantErr error
++	}{
++		{
++			name:    "superseded kb",
++			fixture: "testdata/fixtures/microsoft-small",
++			kbID:    "3140745",
++			want: microsoftkbTypes.KB{
++				KBID:     "3140745",
++				URL:      "https://support.microsoft.com/help/3140745",
++				Products: []string{"Windows 10 for x64-based Systems"},
++				SupersededBy: []microsoftkbSupersededByTypes.SupersededBy{
++					{KBID: "3147461"},
++				},
++				DataSource: sourceTypes.Source{
++					ID:   sourceTypes.MicrosoftCVRF,
++					Raws: []string{"fixtures/2016-Apr/2016/CVE-2016-0088.json"},
++				},
++			},
++		},
++		{
++			name:    "latest kb",
++			fixture: "testdata/fixtures/microsoft-small",
++			kbID:    "3147461",
++			want: microsoftkbTypes.KB{
++				KBID:     "3147461",
++				URL:      "https://support.microsoft.com/help/3147461",
++				Products: []string{"Windows 10 for x64-based Systems"},
++				DataSource: sourceTypes.Source{
++					ID:   sourceTypes.MicrosoftCVRF,
++					Raws: []string{"fixtures/2016-Apr/2016/CVE-2016-0088.json"},
++				},
++			},
++		},
++		{
++			name:    "not found",
++			fixture: "testdata/fixtures/microsoft-small",
++			kbID:    "5000802",
++			wantErr: dbTypes.ErrNotFoundMicrosoftKB,
++		},
++	}
++	for _, tt := range tests {
++		t.Run(tt.name, func(t *testing.T) {
++			config := &boltdb.Config{Path: filepath.Join(t.TempDir(), "vuls.db"), Options: bbolt.DefaultOptions}
++			if err := test.PopulateDB(session.Config{
++				Type:    "boltdb",
++				Path:    config.Path,
++				Options: session.StorageOptions{BoltDB: config.Options},
++			}, tt.fixture); err != nil {
++				t.Fatalf("populate db. error = %v", err)
++			}
++
++			c := &boltdb.Connection{Config: config}
++			if err := c.Open(); err != nil {
++				t.Fatalf("open db. error = %v", err)
++			}
++			defer c.Close()
++
++			got, err := c.GetMicrosoftKB(tt.kbID)
++			switch {
++			case tt.wantErr != nil:
++				if !errors.Is(err, tt.wantErr) {
++					t.Fatalf("Connection.GetMicrosoftKB() error = %v, wantErr %v", err, tt.wantErr)
++				}
++				return
++			case err != nil:
++				t.Fatalf("Connection.GetMicrosoftKB() error = %v", err)
++			}
++
++			if diff := cmp.Diff(tt.want, got); diff != "" {
++				t.Errorf("Connection.GetMicrosoftKB(). (-expected +got):\n%s", diff)
++			}
++		})
++	}
++}
+diff -ruN /opt/pristine/workspace/vuls2/pkg/db/session/internal/boltdb/testdata/fixtures/microsoft-small/microsoft-cvrf/data/CVE/2016/CVE-2016-0088.json ./pkg/db/session/internal/boltdb/testdata/fixtures/microsoft-small/microsoft-cvrf/data/CVE/2016/CVE-2016-0088.json
+--- /opt/pristine/workspace/vuls2/pkg/db/session/internal/boltdb/testdata/fixtures/microsoft-small/microsoft-cvrf/data/CVE/2016/CVE-2016-0088.json	1970-01-01 00:00:00.000000000 +0000
++++ ./pkg/db/session/internal/boltdb/testdata/fixtures/microsoft-small/microsoft-cvrf/data/CVE/2016/CVE-2016-0088.json	2026-10-29 08:57:48.000000000 +0000
+@@ -0,0 +1,159 @@
++{
++	"id": "CVE-2016-0088",
++	"vulnerabilities": [
++		{
++			"content": {
++				"id": "CVE-2016-0088",
++				"title": "Windows Hyper-V Remote Code Execution Vulnerability",
++				"description": "<p>A remote code execution vulnerability exists when Windows Hyper-V on a host server fails to properly validate input from an authenticated user on a guest operating system. To exploit the vulnerability, an attacker could run a specially crafted application on a guest operating system that could cause the Hyper-V host operating system to execute arbitrary code.</p>\n<p>An attacker who successfully exploited the vulnerability could execute arbitrary code on the host operating system.</p>\n<p>The security update addresses the vulnerability by correcting how Hyper-V validates guest operating system user input.</p>",
++				"severity": [
++					{
++						"type": "vendor",
++						"source": "secure@microsoft.com",
++						"vendor": "Important"
++					}
++				],
++				"references": [
++					{
++						"source": "secure@microsoft.com",
++						"url": "https://msrc.microsoft.com/update-guide/vulnerability/CVE-2016-0088"
++					}
++				],
++				"published": "2016-04-12T07:00:00Z",
++				"modified": "2018-04-10T07:00:00Z",
++				"optional": {
++					"impact": "Remote Code Execution"
++				}
++			},
++			"segments": [
++				{
++					"ecosystem": "microsoft",
++					"tag": "Windows 10 for x64-based Systems"
++				},
++				{
++					"ecosystem": "microsoft",
++					"tag": "Windows 8.1 for x64-based systems"
++				},
++				{
++					"ecosystem": "microsoft",
++					"tag": "Windows Server 2012"
++				},
++				{
++					"ecosystem": "microsoft",
++					"tag": "Windows Server 2012 (Server Core installation)"
++				},
++				{
++					"ecosystem": "microsoft",
++					"tag": "Windows Server 2012 R2"
++				},
++				{
++					"ecosystem": "microsoft",
++					"tag": "Windows Server 2012 R2 (Server Core installation)"
++				}
++			]
++		}
++	],
++	"detections": [
++		{
++			"ecosystem": "microsoft",
++			"conditions": [
++				{
++					"criteria": {
++						"operator": "OR",
++						"criterions": [
++							{
++								"type": "kb",
++								"kb": {
++									"product": "Windows 10 for x64-based Systems",
++									"kb_id": "3147461"
++								}
++							}
++						]
++					},
++					"tag": "Windows 10 for x64-based Systems"
++				},
++				{
++					"criteria": {
++						"operator": "OR",
++						"criterions": [
++							{
++								"type": "kb",
++								"kb": {
++									"product": "Windows 8.1 for x64-based Systems",
++									"kb_id": "3135456"
++								}
++							}
++						]
++					},
++					"tag": "Windows 8.1 for x64-based systems"
++				},
++				{
++					"criteria": {
++						"operator": "OR",
++						"criterions": [
++							{
++								"type": "kb",
++								"kb": {
++									"product": "Windows Server 2012",
++									"kb_id": "3135456"
++								}
++							}
++						]
++					},
++					"tag": "Windows Server 2012"
++				},
++				{
++					"criteria": {
++						"operator": "OR",
++						"criterions": [
++							{
++								"type": "kb",
++								"kb": {
++									"product": "Windows Server 2012 (Server Core installation)",
++									"kb_id": "3135456"
++								}
++							}
++						]
++					},
++					"tag": "Windows Server 2012 (Server Core installation)"
++				},
++				{
++					"criteria": {
++						"operator": "OR",
++						"criterions": [
++							{
++								"type": "kb",
++								"kb": {
++									"product": "Windows Server 2012 R2",
++									"kb_id": "3135456"
++								}
++							}
++						]
++					},
++					"tag": "Windows Server 2012 R2"
++				},
++				{
++					"criteria": {
++						"operator": "OR",
++						"criterions": [
++							{
++								"type": "kb",
++								"kb": {
++									"product": "Windows Server 2012 R2 (Server Core installation)",
++									"kb_id": "3135456"
++								}
++							}
++						]
++					},
++					"tag": "Windows Server 2012 R2 (Server Core installation)"
++				}
++			]
++		}
++	],
++	"data_source": {
++		"id": "microsoft-cvrf",
++		"raws": [
++			"fixtures/2016-Apr/2016/CVE-2016-0088.json"
++		]
++	}
++}
+\ No newline at end of file
+diff -ruN /opt/pristine/workspace/vuls2/pkg/db/session/internal/boltdb/testdata/fixtures/microsoft-small/microsoft-cvrf/datasource.json ./pkg/db/session/internal/boltdb/testdata/fixtures/microsoft-small/microsoft-cvrf/datasource.json
+--- /opt/pristine/workspace/vuls2/pkg/db/session/internal/boltdb/testdata/fixtures/microsoft-small/microsoft-cvrf/datasource.json	1970-01-01 00:00:00.000000000 +0000
++++ ./pkg/db/session/internal/boltdb/testdata/fixtures/microsoft-small/microsoft-cvrf/datasource.json	2026-10-29 08:57:48.000000000 +0000
+@@ -0,0 +1,4 @@
++{
++	"id": "microsoft-cvrf",
++	"name": "Microsoft CVRF"
++}
+\ No newline at end of file
+diff -ruN /opt/pristine/workspace/vuls2/pkg/db/session/internal/boltdb/testdata/fixtures/microsoft-small/microsoft-cvrf/microsoftkb/3087xxx/3087088.json ./pkg/db/session/internal/boltdb/testdata/fixtures/microsoft-small/microsoft-cvrf/microsoftkb/3087xxx/3087088.json
+--- /opt/pristine/workspace/vuls2/pkg/db/session/internal/boltdb/testdata/fixtures/microsoft-small/microsoft-cvrf/microsoftkb/3087xxx/3087088.json	1970-01-01 00:00:00.000000000 +0000
++++ ./pkg/db/session/internal/boltdb/testdata/fixtures/microsoft-small/microsoft-cvrf/microsoftkb/3087xxx/3087088.json	2026-10-29 08:57:48.000000000 +0000
+@@ -0,0 +1,22 @@
++{
++	"kb_id": "3087088",
++	"url": "https://support.microsoft.com/help/3087088",
++	"products": [
++		"Windows 8.1 for x64-based Systems",
++		"Windows Server 2012",
++		"Windows Server 2012 (Server Core installation)",
++		"Windows Server 2012 R2",
++		"Windows Server 2012 R2 (Server Core installation)"
++	],
++	"superseded_by": [
++		{
++			"kb_id": "3135456"
++		}
++	],
++	"data_source": {
++		"id": "microsoft-cvrf",
++		"raws": [
++			"fixtures/2016-Apr/2016/CVE-2016-0088.json"
++		]
++	}
++}
+\ No newline at end of file
+diff -ruN /opt/pristine/workspace/vuls2/pkg/db/session/internal/boltdb/testdata/fixtures/microsoft-small/microsoft-cvrf/microsoftkb/3135xxx/3135456.json ./pkg/db/session/internal/boltdb/testdata/fixtures/microsoft-small/microsoft-cvrf/microsoftkb/3135xxx/3135456.json
+--- /opt/pristine/workspace/vuls2/pkg/db/session/internal/boltdb/testdata/fixtures/microsoft-small/microsoft-cvrf/microsoftkb/3135xxx/3135456.json	1970-01-01 00:00:00.000000000 +0000
++++ ./pkg/db/session/internal/boltdb/testdata/fixtures/microsoft-small/microsoft-cvrf/microsoftkb/3135xxx/3135456.json	2026-10-29 08:57:48.000000000 +0000
+@@ -0,0 +1,17 @@
++{
++	"kb_id": "3135456",
++	"url": "https://support.microsoft.com/help/3135456",
++	"products": [
++		"Windows 8.1 for x64-based Systems",
++		"Windows Server 2012",
++		"Windows Server 2012 (Server Core installation)",
++		"Windows Server 2012 R2",
++		"Windows Server 2012 R2 (Server Core installation)"
++	],
++	"data_source": {
++		"id": "microsoft-cvrf",
++		"raws": [
++			"fixtures/2016-Apr/2016/CVE-2016-0088.json"
++		]
++	}
++}
+\ No newline at end of file
+diff -ruN /opt/pristine/workspace/vuls2/pkg/db/session/internal/boltdb/testdata/fixtures/microsoft-small/microsoft-cvrf/microsoftkb/3140xxx/3140745.json ./pkg/db/session/internal/boltdb/testdata/fixtures/microsoft-small/microsoft-cvrf/microsoftkb/3140xxx/3140745.json
+--- /opt/pristine/workspace/vuls2/pkg/db/session/internal/boltdb/testdata/fixtures/microsoft-small/microsoft-cvrf/microsoftkb/3140xxx/3140745.json	1970-01-01 00:00:00.000000000 +0000
++++ ./pkg/db/session/internal/boltdb/testdata/fixtures/microsoft-small/microsoft-cvrf/microsoftkb/3140xxx/3140745.json	2026-10-29 08:57:48.000000000 +0000
+@@ -0,0 +1,18 @@
++{
++	"kb_id": "3140745",
++	"url": "https://support.microsoft.com/help/3140745",
++	"products": [
++		"Windows 10 for x64-based Systems"
++	],
++	"superseded_by": [
++		{
++			"kb_id": "3147461"
++		}
++	],
++	"data_source": {
++		"id": "microsoft-cvrf",
++		"raws": [
++			"fixtures/2016-Apr/2016/CVE-2016-0088.json"
++		]
++	}
++}
+\ No newline at end of file
+diff -ruN /opt/pristine/workspace/vuls2/pkg/db/session/internal/boltdb/testdata/fixtures/microsoft-small/microsoft-cvrf/microsoftkb/3147xxx/3147461.json ./pkg/db/session/internal/boltdb/testdata/fixtures/microsoft-small/microsoft-cvrf/microsoftkb/3147xxx/3147461.json
+--- /opt/pristine/workspace/vuls2/pkg/db/session/internal/boltdb/testdata/fixtures/microsoft-small/microsoft-cvrf/microsoftkb/3147xxx/3147461.json	1970-01-01 00:00:00.000000000 +0000
++++ ./pkg/db/session/internal/boltdb/testdata/fixtures/microsoft-small/microsoft-cvrf/microsoftkb/3147xxx/3147461.json	2026-10-29 08:57:48.000000000 +0000
+@@ -0,0 +1,13 @@
++{
++	"kb_id": "3147461",
++	"url": "https://support.microsoft.com/help/3147461",
++	"products": [
++		"Windows 10 for x64-based Systems"
++	],
++	"data_source": {
++		"id": "microsoft-cvrf",
++		"raws": [
++			"fixtures/2016-Apr/2016/CVE-2016-0088.json"
++		]
++	}
++}
+\ No newline at end of file
+diff -ruN /opt/pristine/workspace/vuls2/pkg/db/session/internal/rdb/rdb.go ./pkg/db/session/internal/rdb/rdb.go
+--- /opt/pristine/workspace/vuls2/pkg/db/session/internal/rdb/rdb.go	2026-10-28 16:39:09.000000000 +0000
++++ ./pkg/db/session/internal/rdb/rdb.go	2026-10-29 08:51:40.000000000 +0000
+@@ -15,6 +15,7 @@
+ 	vulnerabilityTypes "github.com/MaineK00n/vuls-data-update/pkg/extract/types/data/vulnerability"
+ 	vulnerabilityContentTypes "github.com/MaineK00n/vuls-data-update/pkg/extract/types/data/vulnerability/content"
+ 	datasourceTypes "github.com/MaineK00n/vuls-data-update/pkg/extract/types/datasource"
++	microsoftkbTypes "github.com/MaineK00n/vuls-data-update/pkg/extract/types/microsoftkb"
+ 	sourceTypes "github.com/MaineK00n/vuls-data-update/pkg/extract/types/source"
+ 	dbTypes "github.com/MaineK00n/vuls2/pkg/db/session/types"
+ )
+@@ -123,6 +124,10 @@
+ 	return datasourceTypes.DataSource{}, errors.New("not implemented yet")
+ }
+ 
++func (c *Connection) GetMicrosoftKB(kbID string) (microsoftkbTypes.KB, error) {
++	return microsoftkbTypes.KB{}, errors.New("not implemented yet")
++}
++
+ func (c *Connection) DeleteAll() error {
+ 	return errors.New("not implemented yet")
+ }
+diff -ruN /opt/pristine/workspace/vuls2/pkg/db/session/internal/redis/redis.go ./pkg/db/session/internal/redis/redis.go
+--- /opt/pristine/workspace/vuls2/pkg/db/session/internal/redis/redis.go	2026-10-28 16:39:09.000000000 +0000
++++ ./pkg/db/session/internal/redis/redis.go	2026-10-29 08:51:40.000000000 +0000
+@@ -12,6 +12,7 @@
+ 	vulnerabilityTypes "github.com/MaineK00n/vuls-data-update/pkg/extract/types/data/vulnerability"
+ 	vulnerabilityContentTypes "github.com/MaineK00n/vuls-data-update/pkg/extract/types/data/vulnerability/content"
+ 	datasourceTypes "github.com/MaineK00n/vuls-data-update/pkg/extract/types/datasource"
++	microsoftkbTypes "github.com/MaineK00n/vuls-data-update/pkg/extract/types/microsoftkb"
+ 	sourceTypes "github.com/MaineK00n/vuls-data-update/pkg/extract/types/source"
+ 	dbTypes "github.com/MaineK00n/vuls2/pkg/db/session/types"
+ )
+@@ -91,6 +92,10 @@
+ 	return datasourceTypes.DataSource{}, errors.New("not implemented yet")
+ }
+ 
++func (c *Connection) GetMicrosoftKB(kbID string) (microsoftkbTypes.KB, error) {
++	return microsoftkbTypes.KB{}, errors.New("not implemented yet")
++}
++
+ func (c *Connection) DeleteAll() error {
+ 	return errors.New("not implemented yet")
+ }
+diff -ruN /opt/pristine/workspace/vuls2/pkg/db/session/internal/util/util.go ./pkg/db/session/internal/util/util.go
+--- /opt/pristine/workspace/vuls2/pkg/db/session/internal/util/util.go	2026-10-28 16:39:09.000000000 +0000
++++ ./pkg/db/session/internal/util/util.go	2026-10-29 08:49:39.000000000 +0000
+@@ -59,8 +59,10 @@
+ 				return nil, errors.Errorf("unexpected version criterion package type. expected: %q, actual: %q", []vcPackageType.PackageType{vcPackageType.PackageTypeBinary, vcPackageType.PackageTypeSource, vcPackageType.PackageTypeCPE, vcPackageType.PackageTypeLanguage}, cn.Version.Package.Type)
+ 			}
+ 		case criterionTypes.CriterionTypeNoneExist:
++		case criterionTypes.CriterionTypeKB:
++			pkgs = append(pkgs, cn.KB.KBID)
+ 		default:
+-			return nil, errors.Errorf("unexpected criterion type. expected: %q, actual: %q", []criterionTypes.CriterionType{criterionTypes.CriterionTypeVersion, criterionTypes.CriterionTypeNoneExist}, cn.Type)
++			return nil, errors.Errorf("unexpected criterion type. expected: %q, actual: %q", []criterionTypes.CriterionType{criterionTypes.CriterionTypeVersion, criterionTypes.CriterionTypeNoneExist, criterionTypes.CriterionTypeKB}, cn.Type)
+ 		}
+ 	}
+ 
+diff -ruN /opt/pristine/workspace/vuls2/pkg/db/session/session.go ./pkg/db/session/session.go
+--- /opt/pristine/workspace/vuls2/pkg/db/session/session.go	2026-10-28 16:39:09.000000000 +0000
++++ ./pkg/db/session/session.go	2026-10-29 08:50:24.000000000 +0000
+@@ -18,6 +18,7 @@
+ 	vulnerabilityTypes "github.com/MaineK00n/vuls-data-update/pkg/extract/types/data/vulnerability"
+ 	vulnerabilityContentTypes "github.com/MaineK00n/vuls-data-update/pkg/extract/types/data/vulnerability/content"
+ 	datasourceTypes "github.com/MaineK00n/vuls-data-update/pkg/extract/types/datasource"
++	microsoftkbTypes "github.com/MaineK00n/vuls-data-update/pkg/extract/types/microsoftkb"
+ 	sourceTypes "github.com/MaineK00n/vuls-data-update/pkg/extract/types/source"
+ 	"github.com/MaineK00n/vuls2/pkg/db/session/internal/boltdb"
+ 	"github.com/MaineK00n/vuls2/pkg/db/session/internal/cache"
+@@ -42,6 +43,7 @@
+ 	GetDetection(ecosystemTypes.Ecosystem, dataTypes.RootID) (map[sourceTypes.SourceID][]conditionTypes.Condition, error)
+ 	GetDataSources() ([]datasourceTypes.DataSource, error)
+ 	GetDataSource(sourceTypes.SourceID) (datasourceTypes.DataSource, error)
++	GetMicrosoftKB(string) (microsoftkbTypes.KB, error)
+ 
+ 	DeleteAll() error
+ 	Initialize() error
+diff -ruN /opt/pristine/workspace/vuls2/pkg/db/session/types/types.go ./pkg/db/session/types/types.go
+--- /opt/pristine/workspace/vuls2/pkg/db/session/types/types.go	2026-10-28 16:39:09.000000000 +0000
++++ ./pkg/db/session/types/types.go	2026-10-29 08:50:18.000000000 +0000
+@@ -27,6 +27,7 @@
+ 	ErrNotFoundIndex         = errors.New("index not found")
+ 	ErrNotFoundDetection     = errors.New("detection not found")
+ 	ErrNotFoundDataSource    = errors.New("datasource not found")
++	ErrNotFoundMicrosoftKB   = errors.New("microsoft kb not found")
+ )
+ 
+ type Metadata struct {
+diff -ruN /opt/pristine/workspace/vuls2/pkg/detect/detect.go ./pkg/detect/detect.go
+--- /opt/pristine/workspace/vuls2/pkg/detect/detect.go	2026-10-28 16:39:09.000000000 +0000
++++ ./pkg/detect/detect.go	2026-10-29 08:54:15.000000000 +0000
+@@ -14,11 +14,13 @@
+ 	bolt "go.etcd.io/bbolt"
+ 
+ 	dataTypes "github.com/MaineK00n/vuls-data-update/pkg/extract/types/data"
++	ecosystemTypes "github.com/MaineK00n/vuls-data-update/pkg/extract/types/data/detection/segment/ecosystem"
+ 	datasourceTypes "github.com/MaineK00n/vuls-data-update/pkg/extract/types/datasource"
+ 	sourceTypes "github.com/MaineK00n/vuls-data-update/pkg/extract/types/source"
+ 	"github.com/MaineK00n/vuls2/pkg/db/session"
+ 	dbTypes "github.com/MaineK00n/vuls2/pkg/db/session/types"
+ 	"github.com/MaineK00n/vuls2/pkg/detect/cpe"
++	"github.com/MaineK00n/vuls2/pkg/detect/microsoft"
+ 	"github.com/MaineK00n/vuls2/pkg/detect/ospkg"
+ 	detectTypes "github.com/MaineK00n/vuls2/pkg/detect/types"
+ 	scanTypes "github.com/MaineK00n/vuls2/pkg/scan/types"
+@@ -216,10 +218,11 @@
+ func detect(s *session.Session, sr scanTypes.ScanResult, concurrency int) (detectTypes.DetectResult, error) {
+ 	detected := make(map[dataTypes.RootID]detectTypes.VulnerabilityData)
+ 
+-	if len(sr.OSPackages) > 0 {
+-		m, err := ospkg.Detect(s.Storage(), sr, concurrency)
++	switch sr.Family {
++	case ecosystemTypes.EcosystemTypeMicrosoft:
++		m, err := microsoft.Detect(s.Storage(), sr, concurrency)
+ 		if err != nil {
+-			return detectTypes.DetectResult{}, errors.Wrap(err, "detect os packages")
++			return detectTypes.DetectResult{}, errors.Wrap(err, "detect microsoft")
+ 		}
+ 		for rootID, d := range m {
+ 			base, ok := detected[rootID]
+@@ -229,6 +232,21 @@
+ 			base.Detections = append(base.Detections, d)
+ 			detected[rootID] = base
+ 		}
++	default:
++		if len(sr.OSPackages) > 0 {
++			m, err := ospkg.Detect(s.Storage(), sr, concurrency)
++			if err != nil {
++				return detectTypes.DetectResult{}, errors.Wrap(err, "detect os packages")
++			}
++			for rootID, d := range m {
++				base, ok := detected[rootID]
++				if !ok {
++					base = detectTypes.VulnerabilityData{ID: rootID}
++				}
++				base.Detections = append(base.Detections, d)
++				detected[rootID] = base
++			}
++		}
+ 	}
+ 
+ 	if len(sr.CPE) > 0 {
+diff -ruN /opt/pristine/workspace/vuls2/pkg/detect/microsoft/microsoft.go ./pkg/detect/microsoft/microsoft.go
+--- /opt/pristine/workspace/vuls2/pkg/detect/microsoft/microsoft.go	1970-01-01 00:00:00.000000000 +0000
++++ ./pkg/detect/microsoft/microsoft.go	2026-10-29 08:53:42.000000000 +0000
+@@ -0,0 +1,166 @@
++package microsoft
++
++import (
++	"maps"
++	"slices"
++
++	"github.com/pkg/errors"
++
++	microsoftutil "github.com/MaineK00n/vuls-data-update/pkg/extract/microsoft/util"
++	dataTypes "github.com/MaineK00n/vuls-data-update/pkg/extract/types/data"
++	criterionTypes "github.com/MaineK00n/vuls-data-update/pkg/extract/types/data/detection/condition/criteria/criterion"
++	kbcTypes "github.com/MaineK00n/vuls-data-update/pkg/extract/types/data/detection/condition/criteria/criterion/kbcriterion"
++	vcTypes "github.com/MaineK00n/vuls-data-update/pkg/extract/types/data/detection/condition/criteria/criterion/versioncriterion"
++	ecosystemTypes "github.com/MaineK00n/vuls-data-update/pkg/extract/types/data/detection/segment/ecosystem"
++	microsoftkbTypes "github.com/MaineK00n/vuls-data-update/pkg/extract/types/microsoftkb"
++	"github.com/MaineK00n/vuls2/pkg/db/session"
++	dbTypes "github.com/MaineK00n/vuls2/pkg/db/session/types"
++	detectTypes "github.com/MaineK00n/vuls2/pkg/detect/types"
++	"github.com/MaineK00n/vuls2/pkg/detect/util"
++	scanTypes "github.com/MaineK00n/vuls2/pkg/scan/types"
++)
++
++func Detect(s session.Storage, sr scanTypes.ScanResult, concurrency int) (map[dataTypes.RootID]detectTypes.VulnerabilityDataDetection, error) {
++	ecosystem, err := ecosystemTypes.GetEcosystem(string(sr.Family), sr.Release)
++	if err != nil {
++		return nil, errors.Wrapf(err, "get ecosystem. family: %s, release: %s", sr.Family, sr.Release)
++	}
++
++	kbq, err := buildKBQuery(s, sr.MicrosoftKB)
++	if err != nil {
++		return nil, errors.Wrap(err, "build kb criterion query")
++	}
++
++	vcqs, vcm := buildVCQueries(sr)
++
++	queries := slices.Collect(maps.Keys(vcm))
++	queries = append(queries, kbq.UnappliedKBs...)
++
++	dm, err := util.Detect(s, ecosystem, queries, func(rootID dataTypes.RootID, queries []string) util.Request {
++		var (
++			qs    []vcTypes.Query
++			idxes []int
++		)
++		for _, q := range queries {
++			for _, idx := range vcm[q] {
++				qs = append(qs, vcqs[idx])
++			}
++			idxes = append(idxes, vcm[q]...)
++		}
++		return util.Request{
++			RootID: rootID,
++			Query: criterionTypes.Query{
++				Version: qs,
++				KB:      &kbq,
++			},
++			Indexes: idxes,
++		}
++	}, concurrency)
++	if err != nil {
++		return nil, errors.Wrap(err, "detect")
++	}
++	return dm, nil
++}
++
++// buildKBQuery collects the security updates the host does not have. An update is missing when it is
++// reported as unapplied, or when it supersedes an update the host knows about while not being applied itself.
++func buildKBQuery(s session.Storage, kb *scanTypes.MicrosoftKB) (kbcTypes.Query, error) {
++	if kb == nil {
++		return kbcTypes.Query{}, nil
++	}
++
++	missing := slices.Clone(kb.Unapplied)
++
++	queue := slices.Concat(kb.Applied, kb.Unapplied)
++	visited := make(map[string]struct{}, len(queue))
++	for len(queue) > 0 {
++		kbID := queue[0]
++		queue = queue[1:]
++
++		if _, found := visited[kbID]; found {
++			continue
++		}
++		visited[kbID] = struct{}{}
++
++		d, err := s.GetMicrosoftKB(kbID)
++		if err != nil {
++			if errors.Is(err, dbTypes.ErrNotFoundMicrosoftKB) {
++				continue
++			}
++			return kbcTypes.Query{}, errors.Wrapf(err, "get microsoft kb: %s", kbID)
++		}
++
++		for _, superseding := range supersedingKBIDs(d) {
++			if !slices.Contains(kb.Applied, superseding) && !slices.Contains(missing, superseding) {
++				missing = append(missing, superseding)
++			}
++			queue = append(queue, superseding)
++		}
++	}
++
++	slices.Sort(missing)
++	return kbcTypes.Query{UnappliedKBs: slices.Compact(missing)}, nil
++}
++
++func supersedingKBIDs(d microsoftkbTypes.KB) []string {
++	var kbIDs []string
++	for _, s := range d.SupersededBy {
++		if s.KBID != "" {
++			kbIDs = append(kbIDs, s.KBID)
++		}
++	}
++	for _, u := range d.Updates {
++		for _, s := range u.SupersededBy {
++			if s.KBID != "" {
++				kbIDs = append(kbIDs, s.KBID)
++			}
++		}
++	}
++	slices.Sort(kbIDs)
++	return slices.Compact(kbIDs)
++}
++
++// buildVCQueries returns the version criterion queries of the scanned products. The returned queries are
++// indexed by the scanned OS package index, with the OS release itself appended last.
++func buildVCQueries(sr scanTypes.ScanResult) ([]vcTypes.Query, map[string][]int) {
++	qs := make([]vcTypes.Query, 0, len(sr.OSPackages)+1)
++	m := make(map[string][]int)
++
++	appendQuery := func(name, version string) {
++		if name == "" || version == "" {
++			return
++		}
++		n := rename(name)
++		qs = append(qs, vcTypes.Query{
++			Binary: &vcTypes.QueryBinary{
++				Family:  sr.Family,
++				Name:    n,
++				Version: version,
++			},
++		})
++		m[n] = append(m[n], len(qs)-1)
++	}
++
++	for _, p := range sr.OSPackages {
++		appendQuery(p.Name, p.Version)
++	}
++	appendQuery(sr.Release, sr.Kernel.Version)
++
++	return qs, m
++}
++
++// windowsProductNames maps the product name Windows reports to the name Microsoft advisories use.
++var windowsProductNames = map[string]string{
++	"Microsoft Edge":                  "Microsoft Edge (Chromium-based)",
++	"Microsoft Edge Update":           "Microsoft Edge (Chromium-based) Updater",
++	"Microsoft Edge WebView2 Runtime": "Microsoft Edge (Chromium-based)",
++	"Microsoft Visual Studio Code":    "Visual Studio Code",
++}
++
++func rename(name string) string {
++	n := microsoftutil.NormalizeProductName(name)
++	if renamed, found := windowsProductNames[n]; found {
++		return renamed
++	}
++	return n
++}
+diff -ruN /opt/pristine/workspace/vuls2/pkg/detect/microsoft/microsoft_test.go ./pkg/detect/microsoft/microsoft_test.go
+--- /opt/pristine/workspace/vuls2/pkg/detect/microsoft/microsoft_test.go	1970-01-01 00:00:00.000000000 +0000
++++ ./pkg/detect/microsoft/microsoft_test.go	2026-10-29 08:57:24.000000000 +0000
+@@ -0,0 +1,295 @@
++package microsoft_test
++
++import (
++	"path/filepath"
++	"testing"
++
++	"github.com/google/go-cmp/cmp"
++	"go.etcd.io/bbolt"
++
++	dataTypes "github.com/MaineK00n/vuls-data-update/pkg/extract/types/data"
++	conditionTypes "github.com/MaineK00n/vuls-data-update/pkg/extract/types/data/detection/condition"
++	criteriaTypes "github.com/MaineK00n/vuls-data-update/pkg/extract/types/data/detection/condition/criteria"
++	criterionTypes "github.com/MaineK00n/vuls-data-update/pkg/extract/types/data/detection/condition/criteria/criterion"
++	kbcTypes "github.com/MaineK00n/vuls-data-update/pkg/extract/types/data/detection/condition/criteria/criterion/kbcriterion"
++	vcTypes "github.com/MaineK00n/vuls-data-update/pkg/extract/types/data/detection/condition/criteria/criterion/versioncriterion"
++	vcAffectedTypes "github.com/MaineK00n/vuls-data-update/pkg/extract/types/data/detection/condition/criteria/criterion/versioncriterion/affected"
++	vcAffectedRangeTypes "github.com/MaineK00n/vuls-data-update/pkg/extract/types/data/detection/condition/criteria/criterion/versioncriterion/affected/range"
++	vcFixStatusTypes "github.com/MaineK00n/vuls-data-update/pkg/extract/types/data/detection/condition/criteria/criterion/versioncriterion/fixstatus"
++	vcPackageTypes "github.com/MaineK00n/vuls-data-update/pkg/extract/types/data/detection/condition/criteria/criterion/versioncriterion/package"
++	vcBinaryPackageTypes "github.com/MaineK00n/vuls-data-update/pkg/extract/types/data/detection/condition/criteria/criterion/versioncriterion/package/binary"
++	segmentTypes "github.com/MaineK00n/vuls-data-update/pkg/extract/types/data/detection/segment"
++	ecosystemTypes "github.com/MaineK00n/vuls-data-update/pkg/extract/types/data/detection/segment/ecosystem"
++	sourceTypes "github.com/MaineK00n/vuls-data-update/pkg/extract/types/source"
++	"github.com/MaineK00n/vuls2/pkg/db/session"
++	"github.com/MaineK00n/vuls2/pkg/detect/internal/test"
++	"github.com/MaineK00n/vuls2/pkg/detect/microsoft"
++	detectTypes "github.com/MaineK00n/vuls2/pkg/detect/types"
++	scanTypes "github.com/MaineK00n/vuls2/pkg/scan/types"
++)
++
++func kbCondition(product, kbID, tag string) conditionTypes.FilteredCondition {
++	return conditionTypes.FilteredCondition{
++		Criteria: criteriaTypes.FilteredCriteria{
++			Operator: criteriaTypes.CriteriaOperatorTypeOR,
++			Criterions: []criterionTypes.FilteredCriterion{
++				{
++					Criterion: criterionTypes.Criterion{
++						Type: criterionTypes.CriterionTypeKB,
++						KB:   &kbcTypes.Criterion{Product: product, KBID: kbID},
++					},
++					Accepts: criterionTypes.AcceptQueries{KB: true},
++				},
++			},
++		},
++		Tag: segmentTypes.DetectionTag(tag),
++	}
++}
++
++func TestDetect(t *testing.T) {
++	type args struct {
++		sr          scanTypes.ScanResult
++		concurrency int
++	}
++	tests := []struct {
++		name    string
++		fixture string
++		config  session.Config
++		args    args
++		want    map[dataTypes.RootID]detectTypes.VulnerabilityDataDetection
++	}{
++		{
++			name:    "unapplied kb is missing",
++			fixture: "testdata/fixtures/microsoft-small",
++			config: session.Config{
++				Type:    "boltdb",
++				Path:    filepath.Join(t.TempDir(), "vuls.db"),
++				Options: session.StorageOptions{BoltDB: bbolt.DefaultOptions},
++			},
++			args: args{
++				sr: scanTypes.ScanResult{
++					Family:      ecosystemTypes.EcosystemTypeMicrosoft,
++					Release:     "Windows Server 2012 R2",
++					MicrosoftKB: &scanTypes.MicrosoftKB{Unapplied: []string{"3135456"}},
++				},
++				concurrency: 1,
++			},
++			want: map[dataTypes.RootID]detectTypes.VulnerabilityDataDetection{
++				"CVE-2016-0088": {
++					Ecosystem: ecosystemTypes.EcosystemTypeMicrosoft,
++					Contents: map[sourceTypes.SourceID][]conditionTypes.FilteredCondition{
++						sourceTypes.MicrosoftCVRF: {
++							kbCondition("Windows 8.1 for x64-based Systems", "3135456", "Windows 8.1 for x64-based systems"),
++							kbCondition("Windows Server 2012", "3135456", "Windows Server 2012"),
++							kbCondition("Windows Server 2012 (Server Core installation)", "3135456", "Windows Server 2012 (Server Core installation)"),
++							kbCondition("Windows Server 2012 R2", "3135456", "Windows Server 2012 R2"),
++							kbCondition("Windows Server 2012 R2 (Server Core installation)", "3135456", "Windows Server 2012 R2 (Server Core installation)"),
++						},
++					},
++				},
++			},
++		},
++		{
++			name:    "kb superseding an applied kb is missing",
++			fixture: "testdata/fixtures/microsoft-small",
++			config: session.Config{
++				Type:    "boltdb",
++				Path:    filepath.Join(t.TempDir(), "vuls.db"),
++				Options: session.StorageOptions{BoltDB: bbolt.DefaultOptions},
++			},
++			args: args{
++				sr: scanTypes.ScanResult{
++					Family:      ecosystemTypes.EcosystemTypeMicrosoft,
++					Release:     "Windows 10 for x64-based Systems",
++					MicrosoftKB: &scanTypes.MicrosoftKB{Applied: []string{"3140745"}},
++				},
++				concurrency: 1,
++			},
++			want: map[dataTypes.RootID]detectTypes.VulnerabilityDataDetection{
++				"CVE-2016-0088": {
++					Ecosystem: ecosystemTypes.EcosystemTypeMicrosoft,
++					Contents: map[sourceTypes.SourceID][]conditionTypes.FilteredCondition{
++						sourceTypes.MicrosoftCVRF: {
++							kbCondition("Windows 10 for x64-based Systems", "3147461", "Windows 10 for x64-based Systems"),
++						},
++					},
++				},
++			},
++		},
++		{
++			name:    "nothing is missing",
++			fixture: "testdata/fixtures/microsoft-small",
++			config: session.Config{
++				Type:    "boltdb",
++				Path:    filepath.Join(t.TempDir(), "vuls.db"),
++				Options: session.StorageOptions{BoltDB: bbolt.DefaultOptions},
++			},
++			args: args{
++				sr: scanTypes.ScanResult{
++					Family:      ecosystemTypes.EcosystemTypeMicrosoft,
++					Release:     "Windows 10 for x64-based Systems",
++					MicrosoftKB: &scanTypes.MicrosoftKB{Applied: []string{"3140745", "3147461"}},
++				},
++				concurrency: 1,
++			},
++			want: map[dataTypes.RootID]detectTypes.VulnerabilityDataDetection{},
++		},
++		{
++			name:    "no microsoft kb in scan result",
++			fixture: "testdata/fixtures/microsoft-small",
++			config: session.Config{
++				Type:    "boltdb",
++				Path:    filepath.Join(t.TempDir(), "vuls.db"),
++				Options: session.StorageOptions{BoltDB: bbolt.DefaultOptions},
++			},
++			args: args{
++				sr: scanTypes.ScanResult{
++					Family:  ecosystemTypes.EcosystemTypeMicrosoft,
++					Release: "Windows 10 for x64-based Systems",
++				},
++				concurrency: 1,
++			},
++			want: map[dataTypes.RootID]detectTypes.VulnerabilityDataDetection{},
++		},
++		{
++			name:    "application reported by windows is affected",
++			fixture: "testdata/fixtures/microsoft-small",
++			config: session.Config{
++				Type:    "boltdb",
++				Path:    filepath.Join(t.TempDir(), "vuls.db"),
++				Options: session.StorageOptions{BoltDB: bbolt.DefaultOptions},
++			},
++			args: args{
++				sr: scanTypes.ScanResult{
++					Family:  ecosystemTypes.EcosystemTypeMicrosoft,
++					Release: "Windows 10 Version 21H2 for x64-based Systems",
++					Kernel:  scanTypes.Kernel{Version: "10.0.19044.1387"},
++					OSPackages: []scanTypes.OSPackage{
++						{Name: "Microsoft Edge", Version: "88.0.705.49"},
++					},
++					MicrosoftKB: &scanTypes.MicrosoftKB{Applied: []string{"5007186"}},
++				},
++				concurrency: 1,
++			},
++			want: map[dataTypes.RootID]detectTypes.VulnerabilityDataDetection{
++				"CVE-2021-21118": {
++					Ecosystem: ecosystemTypes.EcosystemTypeMicrosoft,
++					Contents: map[sourceTypes.SourceID][]conditionTypes.FilteredCondition{
++						sourceTypes.MicrosoftCVRF: {
++							{
++								Criteria: criteriaTypes.FilteredCriteria{
++									Operator: criteriaTypes.CriteriaOperatorTypeOR,
++									Criterions: []criterionTypes.FilteredCriterion{
++										{
++											Criterion: criterionTypes.Criterion{
++												Type: criterionTypes.CriterionTypeVersion,
++												Version: &vcTypes.Criterion{
++													Vulnerable: true,
++													FixStatus:  &vcFixStatusTypes.FixStatus{Class: vcFixStatusTypes.ClassFixed},
++													Package: vcPackageTypes.Package{
++														Type:   vcPackageTypes.PackageTypeBinary,
++														Binary: &vcBinaryPackageTypes.Package{Name: "Microsoft Edge (Chromium-based)"},
++													},
++													Affected: &vcAffectedTypes.Affected{
++														Type:  vcAffectedRangeTypes.RangeTypeMicrosoftEdge,
++														Range: []vcAffectedRangeTypes.Range{{LessThan: "88.0.705.50"}},
++													},
++												},
++											},
++											Accepts: criterionTypes.AcceptQueries{Version: []int{0}},
++										},
++									},
++								},
++								Tag: segmentTypes.DetectionTag("Microsoft Edge (Chromium-based)"),
++							},
++						},
++					},
++				},
++			},
++		},
++		{
++			name:    "os release build is affected",
++			fixture: "testdata/fixtures/microsoft-small",
++			config: session.Config{
++				Type:    "boltdb",
++				Path:    filepath.Join(t.TempDir(), "vuls.db"),
++				Options: session.StorageOptions{BoltDB: bbolt.DefaultOptions},
++			},
++			args: args{
++				sr: scanTypes.ScanResult{
++					Family:      ecosystemTypes.EcosystemTypeMicrosoft,
++					Release:     "Windows 10 Version 21H2 for x64-based Systems",
++					Kernel:      scanTypes.Kernel{Version: "10.0.19044.1288"},
++					MicrosoftKB: &scanTypes.MicrosoftKB{Applied: []string{"5007186"}},
++				},
++				concurrency: 1,
++			},
++			want: map[dataTypes.RootID]detectTypes.VulnerabilityDataDetection{
++				"CVE-2021-34527": {
++					Ecosystem: ecosystemTypes.EcosystemTypeMicrosoft,
++					Contents: map[sourceTypes.SourceID][]conditionTypes.FilteredCondition{
++						sourceTypes.MicrosoftCVRF: {
++							{
++								Criteria: criteriaTypes.FilteredCriteria{
++									Operator: criteriaTypes.CriteriaOperatorTypeOR,
++									Criterions: []criterionTypes.FilteredCriterion{
++										{
++											Criterion: criterionTypes.Criterion{
++												Type: criterionTypes.CriterionTypeKB,
++												KB:   &kbcTypes.Criterion{Product: "Windows 10 Version 21H2 for x64-based Systems", KBID: "5007186"},
++											},
++										},
++										{
++											Criterion: criterionTypes.Criterion{
++												Type: criterionTypes.CriterionTypeVersion,
++												Version: &vcTypes.Criterion{
++													Vulnerable: true,
++													FixStatus:  &vcFixStatusTypes.FixStatus{Class: vcFixStatusTypes.ClassFixed},
++													Package: vcPackageTypes.Package{
++														Type:   vcPackageTypes.PackageTypeBinary,
++														Binary: &vcBinaryPackageTypes.Package{Name: "Windows 10 Version 21H2 for x64-based Systems"},
++													},
++													Affected: &vcAffectedTypes.Affected{
++														Type:  vcAffectedRangeTypes.RangeTypeMicrosoftWindows,
++														Range: []vcAffectedRangeTypes.Range{{LessThan: "10.0.19044.1387"}},
++													},
++												},
++											},
++											Accepts: criterionTypes.AcceptQueries{Version: []int{0}},
++										},
++									},
++								},
++								Tag: segmentTypes.DetectionTag("Windows 10 Version 21H2 for x64-based Systems"),
++							},
++						},
++					},
++				},
++			},
++		},
++	}
++	for _, tt := range tests {
++		t.Run(tt.name, func(t *testing.T) {
++			if err := test.PopulateDB(tt.config, tt.fixture); err != nil {
++				t.Fatalf("populate db. error = %v", err)
++			}
++
++			s, err := tt.config.New()
++			if err != nil {
++				t.Fatalf("new session. error = %v", err)
++			}
++			if err := s.Storage().Open(); err != nil {
++				t.Fatalf("open db. error = %v", err)
++			}
++			defer s.Storage().Close()
++
++			got, err := microsoft.Detect(s.Storage(), tt.args.sr, tt.args.concurrency)
++			if err != nil {
++				t.Fatalf("Detect() error = %v", err)
++			}
++
++			if diff := cmp.Diff(tt.want, got); diff != "" {
++				t.Errorf("Detect(). (-expected +got):\n%s", diff)
++			}
++		})
++	}
++}
+diff -ruN /opt/pristine/workspace/vuls2/pkg/detect/microsoft/testdata/fixtures/microsoft-small/microsoft-cvrf/data/CVE/2016/CVE-2016-0088.json ./pkg/detect/microsoft/testdata/fixtures/microsoft-small/microsoft-cvrf/data/CVE/2016/CVE-2016-0088.json
+--- /opt/pristine/workspace/vuls2/pkg/detect/microsoft/testdata/fixtures/microsoft-small/microsoft-cvrf/data/CVE/2016/CVE-2016-0088.json	1970-01-01 00:00:00.000000000 +0000
++++ ./pkg/detect/microsoft/testdata/fixtures/microsoft-small/microsoft-cvrf/data/CVE/2016/CVE-2016-0088.json	2026-10-29 08:54:54.000000000 +0000
+@@ -0,0 +1,159 @@
++{
++	"id": "CVE-2016-0088",
++	"vulnerabilities": [
++		{
++			"content": {
++				"id": "CVE-2016-0088",
++				"title": "Windows Hyper-V Remote Code Execution Vulnerability",
++				"description": "<p>A remote code execution vulnerability exists when Windows Hyper-V on a host server fails to properly validate input from an authenticated user on a guest operating system. To exploit the vulnerability, an attacker could run a specially crafted application on a guest operating system that could cause the Hyper-V host operating system to execute arbitrary code.</p>\n<p>An attacker who successfully exploited the vulnerability could execute arbitrary code on the host operating system.</p>\n<p>The security update addresses the vulnerability by correcting how Hyper-V validates guest operating system user input.</p>",
++				"severity": [
++					{
++						"type": "vendor",
++						"source": "secure@microsoft.com",
++						"vendor": "Important"
++					}
++				],
++				"references": [
++					{
++						"source": "secure@microsoft.com",
++						"url": "https://msrc.microsoft.com/update-guide/vulnerability/CVE-2016-0088"
++					}
++				],
++				"published": "2016-04-12T07:00:00Z",
++				"modified": "2018-04-10T07:00:00Z",
++				"optional": {
++					"impact": "Remote Code Execution"
++				}
++			},
++			"segments": [
++				{
++					"ecosystem": "microsoft",
++					"tag": "Windows 10 for x64-based Systems"
++				},
++				{
++					"ecosystem": "microsoft",
++					"tag": "Windows 8.1 for x64-based systems"
++				},
++				{
++					"ecosystem": "microsoft",
++					"tag": "Windows Server 2012"
++				},
++				{
++					"ecosystem": "microsoft",
++					"tag": "Windows Server 2012 (Server Core installation)"
++				},
++				{
++					"ecosystem": "microsoft",
++					"tag": "Windows Server 2012 R2"
++				},
++				{
++					"ecosystem": "microsoft",
++					"tag": "Windows Server 2012 R2 (Server Core installation)"
++				}
++			]
++		}
++	],
++	"detections": [
++		{
++			"ecosystem": "microsoft",
++			"conditions": [
++				{
++					"criteria": {
++						"operator": "OR",
++						"criterions": [
++							{
++								"type": "kb",
++								"kb": {
++									"product": "Windows 10 for x64-based Systems",
++									"kb_id": "3147461"
++								}
++							}
++						]
++					},
++					"tag": "Windows 10 for x64-based Systems"
++				},
++				{
++					"criteria": {
++						"operator": "OR",
++						"criterions": [
++							{
++								"type": "kb",
++								"kb": {
++									"product": "Windows 8.1 for x64-based Systems",
++									"kb_id": "3135456"
++								}
++							}
++						]
++					},
++					"tag": "Windows 8.1 for x64-based systems"
++				},
++				{
++					"criteria": {
++						"operator": "OR",
++						"criterions": [
++							{
++								"type": "kb",
++								"kb": {
++									"product": "Windows Server 2012",
++									"kb_id": "3135456"
++								}
++							}
++						]
++					},
++					"tag": "Windows Server 2012"
++				},
++				{
++					"criteria": {
++						"operator": "OR",
++						"criterions": [
++							{
++								"type": "kb",
++								"kb": {
++									"product": "Windows Server 2012 (Server Core installation)",
++									"kb_id": "3135456"
++								}
++							}
++						]
++					},
++					"tag": "Windows Server 2012 (Server Core installation)"
++				},
++				{
++					"criteria": {
++						"operator": "OR",
++						"criterions": [
++							{
++								"type": "kb",
++								"kb": {
++									"product": "Windows Server 2012 R2",
++									"kb_id": "3135456"
++								}
++							}
++						]
++					},
++					"tag": "Windows Server 2012 R2"
++				},
++				{
++					"criteria": {
++						"operator": "OR",
++						"criterions": [
++							{
++								"type": "kb",
++								"kb": {
++									"product": "Windows Server 2012 R2 (Server Core installation)",
++									"kb_id": "3135456"
++								}
++							}
++						]
++					},
++					"tag": "Windows Server 2012 R2 (Server Core installation)"
++				}
++			]
++		}
++	],
++	"data_source": {
++		"id": "microsoft-cvrf",
++		"raws": [
++			"fixtures/2016-Apr/2016/CVE-2016-0088.json"
++		]
++	}
++}
+\ No newline at end of file
+diff -ruN /opt/pristine/workspace/vuls2/pkg/detect/microsoft/testdata/fixtures/microsoft-small/microsoft-cvrf/data/CVE/2021/CVE-2021-21118.json ./pkg/detect/microsoft/testdata/fixtures/microsoft-small/microsoft-cvrf/data/CVE/2021/CVE-2021-21118.json
+--- /opt/pristine/workspace/vuls2/pkg/detect/microsoft/testdata/fixtures/microsoft-small/microsoft-cvrf/data/CVE/2021/CVE-2021-21118.json	1970-01-01 00:00:00.000000000 +0000
++++ ./pkg/detect/microsoft/testdata/fixtures/microsoft-small/microsoft-cvrf/data/CVE/2021/CVE-2021-21118.json	2026-10-29 08:54:54.000000000 +0000
+@@ -0,0 +1,70 @@
++{
++	"id": "CVE-2021-21118",
++	"vulnerabilities": [
++		{
++			"content": {
++				"id": "CVE-2021-21118",
++				"title": "Chromium: CVE-2021-21118 Insufficient data validation in V8",
++				"description": "<p>This CVE was assigned by Chrome.  Microsoft Edge (Chromium-based) ingests Chromium, which addresses this vulnerability. Please see <a href=\"https://chromereleases.googleblog.com/2021\">Google Chrome Releases</a> for more information.</p>",
++				"references": [
++					{
++						"source": "secure@microsoft.com",
++						"url": "https://msrc.microsoft.com/update-guide/vulnerability/CVE-2021-21118"
++					}
++				],
++				"published": "2021-01-12T08:00:00Z",
++				"modified": "2026-02-19T01:36:52Z"
++			},
++			"segments": [
++				{
++					"ecosystem": "microsoft",
++					"tag": "Microsoft Edge (Chromium-based)"
++				}
++			]
++		}
++	],
++	"detections": [
++		{
++			"ecosystem": "microsoft",
++			"conditions": [
++				{
++					"criteria": {
++						"operator": "OR",
++						"criterions": [
++							{
++								"type": "version",
++								"version": {
++									"vulnerable": true,
++									"fix_status": {
++										"class": "fixed"
++									},
++									"package": {
++										"type": "binary",
++										"binary": {
++											"name": "Microsoft Edge (Chromium-based)"
++										}
++									},
++									"affected": {
++										"type": "microsoft-edge",
++										"range": [
++											{
++												"lt": "88.0.705.50"
++											}
++										]
++									}
++								}
++							}
++						]
++					},
++					"tag": "Microsoft Edge (Chromium-based)"
++				}
++			]
++		}
++	],
++	"data_source": {
++		"id": "microsoft-cvrf",
++		"raws": [
++			"fixtures/2021-Jan/2021/CVE-2021-21118.json"
++		]
++	}
++}
+\ No newline at end of file
+diff -ruN /opt/pristine/workspace/vuls2/pkg/detect/microsoft/testdata/fixtures/microsoft-small/microsoft-cvrf/data/CVE/2021/CVE-2021-34527.json ./pkg/detect/microsoft/testdata/fixtures/microsoft-small/microsoft-cvrf/data/CVE/2021/CVE-2021-34527.json
+--- /opt/pristine/workspace/vuls2/pkg/detect/microsoft/testdata/fixtures/microsoft-small/microsoft-cvrf/data/CVE/2021/CVE-2021-34527.json	1970-01-01 00:00:00.000000000 +0000
++++ ./pkg/detect/microsoft/testdata/fixtures/microsoft-small/microsoft-cvrf/data/CVE/2021/CVE-2021-34527.json	2026-10-29 08:55:30.000000000 +0000
+@@ -0,0 +1,70 @@
++{
++	"id": "CVE-2021-34527",
++	"vulnerabilities": [
++		{
++			"content": {
++				"id": "CVE-2021-34527",
++				"title": "Windows Print Spooler Remote Code Execution Vulnerability",
++				"published": "2021-07-01T07:00:00Z",
++				"modified": "2021-11-09T08:00:00Z"
++			},
++			"segments": [
++				{
++					"ecosystem": "microsoft",
++					"tag": "Windows 10 Version 21H2 for x64-based Systems"
++				}
++			]
++		}
++	],
++	"detections": [
++		{
++			"ecosystem": "microsoft",
++			"conditions": [
++				{
++					"criteria": {
++						"operator": "OR",
++						"criterions": [
++							{
++								"type": "kb",
++								"kb": {
++									"product": "Windows 10 Version 21H2 for x64-based Systems",
++									"kb_id": "5007186"
++								}
++							},
++							{
++								"type": "version",
++								"version": {
++									"vulnerable": true,
++									"fix_status": {
++										"class": "fixed"
++									},
++									"package": {
++										"type": "binary",
++										"binary": {
++											"name": "Windows 10 Version 21H2 for x64-based Systems"
++										}
++									},
++									"affected": {
++										"type": "microsoft-windows",
++										"range": [
++											{
++												"lt": "10.0.19044.1387"
++											}
++										]
++									}
++								}
++							}
++						]
++					},
++					"tag": "Windows 10 Version 21H2 for x64-based Systems"
++				}
++			]
++		}
++	],
++	"data_source": {
++		"id": "microsoft-cvrf",
++		"raws": [
++			"fixtures/2021-Nov/2021/CVE-2021-34527.json"
++		]
++	}
++}
+diff -ruN /opt/pristine/workspace/vuls2/pkg/detect/microsoft/testdata/fixtures/microsoft-small/microsoft-cvrf/data/CVE/2024/CVE-2024-12084.json ./pkg/detect/microsoft/testdata/fixtures/microsoft-small/microsoft-cvrf/data/CVE/2024/CVE-2024-12084.json
+--- /opt/pristine/workspace/vuls2/pkg/detect/microsoft/testdata/fixtures/microsoft-small/microsoft-cvrf/data/CVE/2024/CVE-2024-12084.json	1970-01-01 00:00:00.000000000 +0000
++++ ./pkg/detect/microsoft/testdata/fixtures/microsoft-small/microsoft-cvrf/data/CVE/2024/CVE-2024-12084.json	2026-10-29 08:54:54.000000000 +0000
+@@ -0,0 +1,33 @@
++{
++	"id": "CVE-2024-12084",
++	"vulnerabilities": [
++		{
++			"content": {
++				"id": "CVE-2024-12084",
++				"title": "Rsync: heap buffer overflow in rsync due to improper checksum length handling",
++				"cwe": [
++					{
++						"source": "secure@microsoft.com",
++						"cwe": [
++							"CWE-122"
++						]
++					}
++				],
++				"references": [
++					{
++						"source": "secure@microsoft.com",
++						"url": "https://msrc.microsoft.com/update-guide/vulnerability/CVE-2024-12084"
++					}
++				],
++				"published": "2025-01-14T08:00:00Z",
++				"modified": "2026-03-05T01:41:01Z"
++			}
++		}
++	],
++	"data_source": {
++		"id": "microsoft-cvrf",
++		"raws": [
++			"fixtures/2025-Jan/2024/CVE-2024-12084.json"
++		]
++	}
++}
+\ No newline at end of file
+diff -ruN /opt/pristine/workspace/vuls2/pkg/detect/microsoft/testdata/fixtures/microsoft-small/microsoft-cvrf/datasource.json ./pkg/detect/microsoft/testdata/fixtures/microsoft-small/microsoft-cvrf/datasource.json
+--- /opt/pristine/workspace/vuls2/pkg/detect/microsoft/testdata/fixtures/microsoft-small/microsoft-cvrf/datasource.json	1970-01-01 00:00:00.000000000 +0000
++++ ./pkg/detect/microsoft/testdata/fixtures/microsoft-small/microsoft-cvrf/datasource.json	2026-10-29 08:54:54.000000000 +0000
+@@ -0,0 +1,4 @@
++{
++	"id": "microsoft-cvrf",
++	"name": "Microsoft CVRF"
++}
+\ No newline at end of file
+diff -ruN /opt/pristine/workspace/vuls2/pkg/detect/microsoft/testdata/fixtures/microsoft-small/microsoft-cvrf/microsoftkb/3087xxx/3087088.json ./pkg/detect/microsoft/testdata/fixtures/microsoft-small/microsoft-cvrf/microsoftkb/3087xxx/3087088.json
+--- /opt/pristine/workspace/vuls2/pkg/detect/microsoft/testdata/fixtures/microsoft-small/microsoft-cvrf/microsoftkb/3087xxx/3087088.json	1970-01-01 00:00:00.000000000 +0000
++++ ./pkg/detect/microsoft/testdata/fixtures/microsoft-small/microsoft-cvrf/microsoftkb/3087xxx/3087088.json	2026-10-29 08:54:54.000000000 +0000
+@@ -0,0 +1,22 @@
++{
++	"kb_id": "3087088",
++	"url": "https://support.microsoft.com/help/3087088",
++	"products": [
++		"Windows 8.1 for x64-based Systems",
++		"Windows Server 2012",
++		"Windows Server 2012 (Server Core installation)",
++		"Windows Server 2012 R2",
++		"Windows Server 2012 R2 (Server Core installation)"
++	],
++	"superseded_by": [
++		{
++			"kb_id": "3135456"
++		}
++	],
++	"data_source": {
++		"id": "microsoft-cvrf",
++		"raws": [
++			"fixtures/2016-Apr/2016/CVE-2016-0088.json"
++		]
++	}
++}
+\ No newline at end of file
+diff -ruN /opt/pristine/workspace/vuls2/pkg/detect/microsoft/testdata/fixtures/microsoft-small/microsoft-cvrf/microsoftkb/3135xxx/3135456.json ./pkg/detect/microsoft/testdata/fixtures/microsoft-small/microsoft-cvrf/microsoftkb/3135xxx/3135456.json
+--- /opt/pristine/workspace/vuls2/pkg/detect/microsoft/testdata/fixtures/microsoft-small/microsoft-cvrf/microsoftkb/3135xxx/3135456.json	1970-01-01 00:00:00.000000000 +0000
++++ ./pkg/detect/microsoft/testdata/fixtures/microsoft-small/microsoft-cvrf/microsoftkb/3135xxx/3135456.json	2026-10-29 08:54:54.000000000 +0000
+@@ -0,0 +1,17 @@
++{
++	"kb_id": "3135456",
++	"url": "https://support.microsoft.com/help/3135456",
++	"products": [
++		"Windows 8.1 for x64-based Systems",
++		"Windows Server 2012",
++		"Windows Server 2012 (Server Core installation)",
++		"Windows Server 2012 R2",
++		"Windows Server 2012 R2 (Server Core installation)"
++	],
++	"data_source": {
++		"id": "microsoft-cvrf",
++		"raws": [
++			"fixtures/2016-Apr/2016/CVE-2016-0088.json"
++		]
++	}
++}
+\ No newline at end of file
+diff -ruN /opt/pristine/workspace/vuls2/pkg/detect/microsoft/testdata/fixtures/microsoft-small/microsoft-cvrf/microsoftkb/3140xxx/3140745.json ./pkg/detect/microsoft/testdata/fixtures/microsoft-small/microsoft-cvrf/microsoftkb/3140xxx/3140745.json
+--- /opt/pristine/workspace/vuls2/pkg/detect/microsoft/testdata/fixtures/microsoft-small/microsoft-cvrf/microsoftkb/3140xxx/3140745.json	1970-01-01 00:00:00.000000000 +0000
++++ ./pkg/detect/microsoft/testdata/fixtures/microsoft-small/microsoft-cvrf/microsoftkb/3140xxx/3140745.json	2026-10-29 08:54:54.000000000 +0000
+@@ -0,0 +1,18 @@
++{
++	"kb_id": "3140745",
++	"url": "https://support.microsoft.com/help/3140745",
++	"products": [
++		"Windows 10 for x64-based Systems"
++	],
++	"superseded_by": [
++		{
++			"kb_id": "3147461"
++		}
++	],
++	"data_source": {
++		"id": "microsoft-cvrf",
++		"raws": [
++			"fixtures/2016-Apr/2016/CVE-2016-0088.json"
++		]
++	}
++}
+\ No newline at end of file
+diff -ruN /opt/pristine/workspace/vuls2/pkg/detect/microsoft/testdata/fixtures/microsoft-small/microsoft-cvrf/microsoftkb/3147xxx/3147461.json ./pkg/detect/microsoft/testdata/fixtures/microsoft-small/microsoft-cvrf/microsoftkb/3147xxx/3147461.json
+--- /opt/pristine/workspace/vuls2/pkg/detect/microsoft/testdata/fixtures/microsoft-small/microsoft-cvrf/microsoftkb/3147xxx/3147461.json	1970-01-01 00:00:00.000000000 +0000
++++ ./pkg/detect/microsoft/testdata/fixtures/microsoft-small/microsoft-cvrf/microsoftkb/3147xxx/3147461.json	2026-10-29 08:54:54.000000000 +0000
+@@ -0,0 +1,13 @@
++{
++	"kb_id": "3147461",
++	"url": "https://support.microsoft.com/help/3147461",
++	"products": [
++		"Windows 10 for x64-based Systems"
++	],
++	"data_source": {
++		"id": "microsoft-cvrf",
++		"raws": [
++			"fixtures/2016-Apr/2016/CVE-2016-0088.json"
++		]
++	}
++}
+\ No newline at end of file
+diff -ruN /opt/pristine/workspace/vuls2/pkg/detect/microsoft/testdata/fixtures/microsoft-small/microsoft-cvrf/microsoftkb/5007xxx/5007186.json ./pkg/detect/microsoft/testdata/fixtures/microsoft-small/microsoft-cvrf/microsoftkb/5007xxx/5007186.json
+--- /opt/pristine/workspace/vuls2/pkg/detect/microsoft/testdata/fixtures/microsoft-small/microsoft-cvrf/microsoftkb/5007xxx/5007186.json	1970-01-01 00:00:00.000000000 +0000
++++ ./pkg/detect/microsoft/testdata/fixtures/microsoft-small/microsoft-cvrf/microsoftkb/5007xxx/5007186.json	2026-10-29 08:55:43.000000000 +0000
+@@ -0,0 +1,13 @@
++{
++	"kb_id": "5007186",
++	"url": "https://support.microsoft.com/help/5007186",
++	"products": [
++		"Windows 10 Version 21H2 for x64-based Systems"
++	],
++	"data_source": {
++		"id": "microsoft-cvrf",
++		"raws": [
++			"fixtures/2021-Nov/2021/CVE-2021-34527.json"
++		]
++	}
++}
+diff -ruN /opt/pristine/workspace/vuls2/pkg/detect/util/detect.go ./pkg/detect/util/detect.go
+--- /opt/pristine/workspace/vuls2/pkg/detect/util/detect.go	2026-10-28 16:39:09.000000000 +0000
++++ ./pkg/detect/util/detect.go	2026-10-29 08:50:12.000000000 +0000
+@@ -136,10 +136,10 @@
+ 			}
+ 			cn.Accepts.Version = is
+ 			replaced.Criterions = append(replaced.Criterions, cn)
+-		case criterionTypes.CriterionTypeNoneExist:
++		case criterionTypes.CriterionTypeNoneExist, criterionTypes.CriterionTypeKB:
+ 			replaced.Criterions = append(replaced.Criterions, cn)
+ 		default:
+-			return criteriaTypes.FilteredCriteria{}, errors.Errorf("unexpected criterion type. expected: %q, actual: %q", []criterionTypes.CriterionType{criterionTypes.CriterionTypeVersion, criterionTypes.CriterionTypeNoneExist}, cn.Criterion.Type)
++			return criteriaTypes.FilteredCriteria{}, errors.Errorf("unexpected criterion type. expected: %q, actual: %q", []criterionTypes.CriterionType{criterionTypes.CriterionTypeVersion, criterionTypes.CriterionTypeNoneExist, criterionTypes.CriterionTypeKB}, cn.Criterion.Type)
+ 		}
+ 	}
+ 
+diff -ruN /opt/pristine/workspace/vuls2/pkg/scan/scan.go ./pkg/scan/scan.go
+--- /opt/pristine/workspace/vuls2/pkg/scan/scan.go	2026-10-28 16:39:09.000000000 +0000
++++ ./pkg/scan/scan.go	2026-10-29 08:49:30.000000000 +0000
+@@ -123,8 +123,13 @@
+ 					JSONVersion: 0,
+ 					ServerUUID:  id.String(),
+ 					ServerName:  old.ServerName,
+-					Family:      ecosystemTypes.Ecosystem(old.Family),
+-					Release:     old.Release,
++					Family: func() ecosystemTypes.Ecosystem {
++						if old.Family == "windows" {
++							return ecosystemTypes.EcosystemTypeMicrosoft
++						}
++						return ecosystemTypes.Ecosystem(old.Family)
++					}(),
++					Release: old.Release,
+ 
+ 					Kernel: scanTypes.Kernel{
+ 						Release:        old.RunningKernel.Release,
+@@ -145,6 +150,15 @@
+ 						}
+ 						return s.CpeNames
+ 					}(),
++					MicrosoftKB: func() *scanTypes.MicrosoftKB {
++						if old.WindowsKB == nil {
++							return nil
++						}
++						return &scanTypes.MicrosoftKB{
++							Applied:   old.WindowsKB.Applied,
++							Unapplied: old.WindowsKB.Unapplied,
++						}
++					}(),
+ 
+ 					ScannedAt: time.Now(),
+ 					ScannedBy: version.String(),
+diff -ruN /opt/pristine/workspace/vuls2/pkg/scan/types/scan.go ./pkg/scan/types/scan.go
+--- /opt/pristine/workspace/vuls2/pkg/scan/types/scan.go	2026-10-28 16:39:09.000000000 +0000
++++ ./pkg/scan/types/scan.go	2026-10-29 08:48:54.000000000 +0000
+@@ -13,9 +13,10 @@
+ 	Family      ecosystemTypes.Ecosystem `json:"family,omitempty"`
+ 	Release     string                   `json:"release,omitempty"`
+ 
+-	Kernel     Kernel      `json:"kernel,omitzero"`
+-	OSPackages []OSPackage `json:"os_packages,omitempty"`
+-	CPE        []string    `json:"cpe,omitempty"`
++	Kernel      Kernel       `json:"kernel,omitzero"`
++	OSPackages  []OSPackage  `json:"os_packages,omitempty"`
++	CPE         []string     `json:"cpe,omitempty"`
++	MicrosoftKB *MicrosoftKB `json:"microsoft_kb,omitempty"`
+ 
+ 	Optional  map[string]any `json:"optional,omitempty"`
+ 	Config    any            `json:"config,omitempty"`
+@@ -29,6 +30,13 @@
+ 	RebootRequired bool   `json:"reboot_required,omitempty"`
+ }
+ 
++// MicrosoftKB holds the security update (KB) state of a Windows host.
++// KB ids are stored without the "KB" prefix, e.g. "5000802".
++type MicrosoftKB struct {
++	Applied   []string `json:"applied,omitempty"`
++	Unapplied []string `json:"unapplied,omitempty"`
++}
++
+ type OSPackage struct {
+ 	Name            string `json:"name,omitempty"`
+ 	Epoch           *int   `json:"epoch,omitempty"`
+diff -ruN /opt/pristine/workspace/vuls2/pkg/scan/types.go ./pkg/scan/types.go
+--- /opt/pristine/workspace/vuls2/pkg/scan/types.go	2026-10-28 16:39:09.000000000 +0000
++++ ./pkg/scan/types.go	2026-10-29 08:49:12.000000000 +0000
+@@ -8,6 +8,7 @@
+ 	RunningKernel kernel                `json:"runningKernel"`
+ 	Packages      map[string]binPackage `json:"packages"`
+ 	SrcPackages   map[string]srcPackage `json:"SrcPackages,omitempty"`
++	WindowsKB     *windowsKB            `json:"windowsKB,omitempty"`
+ 
+ 	Config struct {
+ 		Scan config `json:"scan"`
+@@ -34,6 +35,11 @@
+ 	// NeedRestartProcs []NeedRestartProcess `json:",omitempty"`
+ }
+ 
++type windowsKB struct {
++	Applied   []string `json:"applied,omitempty"`
++	Unapplied []string `json:"unapplied,omitempty"`
++}
++
+ type srcPackage struct {
+ 	Name        string   `json:"name"`
+ 	Version     string   `json:"version"`

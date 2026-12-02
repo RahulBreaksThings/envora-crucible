@@ -1,0 +1,1537 @@
+diff -ruN /opt/pristine/workspace/Gym/fern/versions/latest/pages/observability/configuration.mdx ./fern/versions/latest/pages/observability/configuration.mdx
+--- /opt/pristine/workspace/Gym/fern/versions/latest/pages/observability/configuration.mdx	2026-11-13 04:09:09.000000000 +0000
++++ ./fern/versions/latest/pages/observability/configuration.mdx	2026-11-13 04:37:33.000000000 +0000
+@@ -38,8 +38,6 @@
+ | `metrics_enabled` | `true` | Emit metrics. |
+ | `memory_profiling` | disabled | Sample host capacity and each managed server process tree. See below. |
+ | `logs_enabled` | `false` | Bridge Python logging to OpenTelemetry logs. |
+-| `export_strategy` | `all_ranks` | Which processes export. See below. |
+-| `export_rank` | `-1` | For `single_rank`: which rank exports. `-1` means the last rank. |
+ | `run_id` | generated | Correlates every process of one run. |
+ 
+ ### Memory Profiling
+@@ -65,15 +63,24 @@
+ `nemo-gym/<server name>`, and the unsuffixed name remains available as the
+ `nemo.gym.service_group` resource attribute so you can still group the fleet.
+ 
+-### Why `export_strategy` Defaults to `all_ranks`
++### Why There Is No Rank Filter
+ 
+-NeMo-RL and Megatron-LM default to `single_rank`, because they run one process tree where
+-rank 0 sees a representative slice of the work. NeMo Gym is different: each server is an
+-independent process and is rank 0 of its own world of one. Silencing any of them puts a
+-hole in the middle of every distributed trace, so all of them export.
+-
+-Set `single_rank` only if you are running NeMo Gym inside a larger ranked job and know
+-what you are filtering.
++NeMo-RL and Megatron-LM can export from rank 0 only, because they run one process tree
++where rank 0 sees a representative slice of the work. NeMo Gym is different: each server
++is an independent process and reports itself as rank 0 of its own world of one. A
++rank-based filter would therefore either silence every Gym server or none, and any
++silenced process puts a hole in the middle of every distributed trace. Filter on the
++`nv.dl.rank` resource attribute in your collector if you need to narrow a larger job
++down.
++
++### Running Inside Another NeMo Job
++
++NeMo Lens allows one telemetry setup per process. When NeMo Gym runs inside a job that
++has already initialised it — NeMo-RL does this before it reaches Gym — Gym joins the
++existing setup instead of replacing it. The owning library's `service_name`, exporter and
++`span_groups` apply, and this block is ignored for that process. NeMo Gym's span groups
++still work: group presets combine across libraries, so `span_groups: default` enables
++NeMo Gym's `default` groups alongside the owner's.
+ 
+ ## Environment Variables
+ 
+@@ -91,7 +98,6 @@
+ | `NEMO_GYM_OTEL_MEMORY_PROFILING_ENABLED` | `memory_profiling.enabled` |
+ | `NEMO_GYM_OTEL_MEMORY_PROFILING_INTERVAL_SECONDS` | `memory_profiling.interval_seconds` |
+ | `NEMO_GYM_OTEL_LOGS_ENABLED` | `logs_enabled` |
+-| `NEMO_GYM_OTEL_EXPORT_STRATEGY` | `export_strategy` |
+ | `NEMO_GYM_OTEL_RUN_ID` | `run_id` |
+ | `OTEL_SERVICE_NAME` | `service_name` |
+ 
+diff -ruN /opt/pristine/workspace/Gym/fern/versions/latest/pages/observability/span-groups.mdx ./fern/versions/latest/pages/observability/span-groups.mdx
+--- /opt/pristine/workspace/Gym/fern/versions/latest/pages/observability/span-groups.mdx	2026-11-13 04:09:09.000000000 +0000
++++ ./fern/versions/latest/pages/observability/span-groups.mdx	2026-11-13 04:37:48.000000000 +0000
+@@ -21,7 +21,7 @@
+ | --- | --- | --- |
+ | `default` | `job`, `server`, `http_client`, `rollout` | You want the shape of a run and the cross-process trace, without per-request detail. |
+ | `per_rollout` | `server`, `http_client`, `rollout`, `verify`, `agent`, `model_call` | You are debugging where a rollout spends its time. Each rollout is its own trace. |
+-| `all` | Every group, including `sandbox` | You are debugging something specific and volume does not matter. |
++| `all` | Every group registered in the process, including `sandbox` | You are debugging something specific and volume does not matter. |
+ 
+ `default` is deliberately enough on its own to produce one trace per rollout across the
+ agent, model, and resources server processes. You do not have to tune anything to get the
+@@ -66,9 +66,11 @@
+   span_groups: "server,http_client,verify"
+ ```
+ 
+-Names are case-insensitive and surrounding whitespace is ignored. An unknown name raises
+-an error listing the valid options rather than silently resolving to nothing — a typo in
+-`span_groups` would otherwise look identical to telemetry being broken.
++Names are case-insensitive and surrounding whitespace is ignored. An unknown name is
++ignored with a warning that lists the groups the process does know about. It is not an
++error, because the same `span_groups` value is shared by every process of a run and may
++legitimately name a group belonging to a library a given process never imports — but if
++nothing you expected shows up, that warning is the first place to look for a typo.
+ 
+ ## Cost
+ 
+@@ -94,6 +96,8 @@
+ There is no `dataset` group. NeMo Gym's dataset code is command-line upload and download
+ tooling rather than a runtime path, so there is nothing worth tracing.
+ 
+-Span groups inherited from `nemo-lens` that relate to training, such as `checkpoint`,
+-`step`, and `optimizer`, remain resolvable and are reachable through `all`, but no NeMo
+-Gym code emits under them.
++There are no training groups such as `checkpoint`, `step`, or `optimizer`. NeMo Lens
++defines no groups of its own; each library declares the ones it emits, so those belong to
++the trainer. When NeMo Gym runs inside a job that has one — NeMo-RL, for instance — both
++sets are registered in the process and `span_groups` can select from either, and `all`
++covers both.
+diff -ruN /opt/pristine/workspace/Gym/nemo_gym/telemetry/README.md ./nemo_gym/telemetry/README.md
+--- /opt/pristine/workspace/Gym/nemo_gym/telemetry/README.md	2026-11-13 04:09:09.000000000 +0000
++++ ./nemo_gym/telemetry/README.md	2026-11-13 04:38:04.000000000 +0000
+@@ -22,7 +22,7 @@
+ | --- | --- | --- | --- |
+ | Process model | one process tree | Ray driver + actors | **N independent FastAPI processes** |
+ | How settings reach a worker | in-process | Ray `runtime_env` | **`os.environ` snapshotted by `Popen`** |
+-| Default `export_strategy` | `single_rank` | `single_rank` | **`all_ranks`** |
++| Rank identity | one ranked world | one ranked world | **each server is rank 0 of a world of 1** |
+ | The hard part | where to put a span | driver/worker split | **cross-process context propagation** |
+ 
+ Gym's servers share no memory and inherit no handle. The orchestrator
+@@ -30,9 +30,16 @@
+ `NEMO_GYM_OTEL_*` environment variables *before* spawning anything, and each server
+ process reads that environment back. That is the whole of the coordination.
+ 
+-`all_ranks` is the default because each Gym server is rank 0 of its own world of 1. A
+-rank-based filter would either silence all of them or none, and any silenced process is a
+-hole in the middle of a distributed trace.
++There is no rank filter. Lens has no notion of rank — each Gym server names itself rank 0
++of a world of 1 through the `nv.dl.rank` / `nv.dl.world_size` resource attributes — and a
++filter over N single-process worlds would either silence all of them or none, where any
++silenced process is a hole in the middle of a distributed trace.
++
++Lens also allows one `setup_telemetry` per process, and Gym is not always first: inside a
++NeMo-RL job, RL has already initialised lens. `init_telemetry` adopts that setup rather
++than building its own, which means the owner's service name, exporter and span-group spec
++win and Gym's `telemetry:` block is ignored in that process. Gym's groups still light up,
++because registry presets union across namespaces.
+ 
+ ## Files
+ 
+@@ -40,7 +47,7 @@
+ | --- | --- |
+ | `config.py` | `TelemetryConfig` — the `telemetry:` block. Imports pydantic only. |
+ | `setup.py` | Lifecycle: `configure_telemetry_env` (orchestrator), `init_telemetry` (per server process), `get_telemetry`, `shutdown_telemetry`. |
+-| `span_groups.py` | `GymSpanGroup` — Gym's groups and the `default` / `per_rollout` / `all` presets. |
++| `span_groups.py` | `GymSpanGroup` — Gym's groups and the `default` / `per_rollout` presets. Importing it declares them to lens's `SpanRegistry` under the `nemo_gym` namespace; `all` is lens's own wildcard. |
+ | `metrics.py` | Wrapper over nemo-lens's `gym.*` instruments, with a stated position on each. |
+ | `memory.py` | Centralized host and logical-server process-tree memory sampling. |
+ | `_fallbacks.py` | The single import point for instrumentation primitives. |
+@@ -69,7 +76,9 @@
+ `kb/knowledge/conventions/fallback-sync.md`: nemo-lens's no-op surface exists in
+ `nemo/lens/fallbacks.py` plus one `_fallbacks.py` per consumer. When a signature changes
+ in lens, change it here in the same PR — a drift only breaks the configuration where lens
+-is *absent*, which is the one nobody runs by accident.
++is *absent*, which is the one nobody runs by accident. `SpanRegistry` is part of that
++surface, because `span_groups.py` registers at import time and that has to work with lens
++missing.
+ `tests/unit_tests/telemetry/test_fallbacks.py` compares the two parameter-for-parameter.
+ 
+ Note this file differs from NeMo-RL's: it resolves to the **real** `nemo.lens.helpers`
+diff -ruN /opt/pristine/workspace/Gym/nemo_gym/telemetry/__init__.py ./nemo_gym/telemetry/__init__.py
+--- /opt/pristine/workspace/Gym/nemo_gym/telemetry/__init__.py	2026-11-13 04:09:09.000000000 +0000
++++ ./nemo_gym/telemetry/__init__.py	2026-11-13 04:34:36.000000000 +0000
+@@ -22,7 +22,8 @@
+ Public surface
+ --------------
+ * :class:`~nemo_gym.telemetry.config.TelemetryConfig` — the ``telemetry:`` config block.
+-* :class:`~nemo_gym.telemetry.span_groups.GymSpanGroup` — Gym span groups and presets.
++* :class:`~nemo_gym.telemetry.span_groups.GymSpanGroup` — Gym span groups and presets,
++  declared to nemo-lens's registry when that module is imported.
+ * :func:`~nemo_gym.telemetry.setup.configure_telemetry_env` — orchestrator side; hands
+   the settings to spawned server processes through the environment.
+ * :func:`~nemo_gym.telemetry.setup.init_telemetry` /
+diff -ruN /opt/pristine/workspace/Gym/nemo_gym/telemetry/_fallbacks.py ./nemo_gym/telemetry/_fallbacks.py
+--- /opt/pristine/workspace/Gym/nemo_gym/telemetry/_fallbacks.py	2026-11-13 04:09:09.000000000 +0000
++++ ./nemo_gym/telemetry/_fallbacks.py	2026-11-13 04:33:01.000000000 +0000
+@@ -16,10 +16,11 @@
+ 
+ Every instrumentation site in ``nemo_gym`` imports ``managed_span`` / ``span_cm`` /
+ ``trace_fn`` / ``is_span_group_enabled`` / ``safe_set_span_attributes`` from here, never
+-from ``nemo.lens`` directly. This module resolves them once:
++from ``nemo.lens`` directly, and ``nemo_gym.telemetry.span_groups`` takes ``SpanRegistry``
++from here for the same reason. This module resolves them once:
+ 
+-* nemo-lens installed -> the **real** implementations from ``nemo.lens.helpers`` and
+-  ``nemo.lens.state``.
++* nemo-lens installed -> the **real** implementations from ``nemo.lens.helpers``,
++  ``nemo.lens.state`` and ``nemo.lens.groups``.
+ * nemo-lens absent -> local no-op shims mirroring ``nemo.lens.fallbacks``.
+ 
+ This differs from NeMo-RL, whose ``_fallbacks.py`` re-exports the *no-op*
+@@ -30,12 +31,13 @@
+ 
+ The no-op branch below is one of the four places named in
+ ``kb/knowledge/conventions/fallback-sync.md``. It mirrors ``nemo/lens/fallbacks.py`` at
+-commit ``b85578fc``; when a signature changes there, change it here in the same PR.
++Gym's pinned nemo-lens commit; when a signature changes there, change it here in the same PR.
+ ``tests/unit_tests/telemetry/test_fallbacks.py`` asserts the two agree parameter-for-
+ parameter whenever lens is importable.
+ """
+ 
+ try:
++    from nemo.lens.groups import SpanRegistry  # noqa: F401
+     from nemo.lens.helpers import (  # noqa: F401
+         managed_span,
+         safe_set_span_attributes,
+@@ -75,3 +77,38 @@
+     def safe_set_span_attributes(span, attributes, redact_keys=None):
+         """No-op."""
+         pass
++
++    class SpanRegistry:
++        """No-op registry — accepts registrations and forgets them."""
++
++        @classmethod
++        def register(cls, namespace, groups, presets=None, *, allow_override=False):
++            """No-op."""
++
++        @classmethod
++        def unregister(cls, namespace):
++            """No-op."""
++
++        @classmethod
++        def clear(cls):
++            """No-op."""
++
++        @classmethod
++        def groups(cls):
++            """Always empty."""
++            return frozenset()
++
++        @classmethod
++        def namespaces(cls):
++            """Always empty."""
++            return []
++
++        @classmethod
++        def presets(cls):
++            """Only the built-in wildcard, over an empty registry."""
++            return {"all": frozenset()}
++
++        @classmethod
++        def resolve(cls, spec):
++            """Nothing resolves; every spec entry comes back unknown."""
++            return frozenset(), frozenset(p.strip().lower() for p in spec.split(",") if p.strip())
+diff -ruN /opt/pristine/workspace/Gym/nemo_gym/telemetry/config.py ./nemo_gym/telemetry/config.py
+--- /opt/pristine/workspace/Gym/nemo_gym/telemetry/config.py	2026-11-13 04:09:09.000000000 +0000
++++ ./nemo_gym/telemetry/config.py	2026-11-13 04:34:18.000000000 +0000
+@@ -46,6 +46,14 @@
+     nemo-lens is installed (``uv sync --extra telemetry``). When either is missing every
+     instrumentation site in ``nemo_gym`` degrades to a ~0-cost no-op and Gym behaves
+     exactly as it does today.
++
++    This block is also ignored in a process where another library (NeMo-RL, say) set
++    nemo-lens up before Gym got there: lens allows one setup per process, so Gym joins
++    the owner's service name, exporter and span groups rather than overriding them.
++
++    ``extra="allow"``, so a config carrying the retired ``export_strategy`` /
++    ``export_rank`` keys keeps loading. They have no effect: nemo-lens dropped
++    rank-based export filtering, and every Gym server is rank 0 of its own world of one.
+     """
+ 
+     enabled: bool = False
+@@ -76,18 +84,6 @@
+     comma-separated list of group names (e.g. ``"default,sandbox"``). See
+     :class:`~nemo_gym.telemetry.span_groups.GymSpanGroup`."""
+ 
+-    export_strategy: str = "all_ranks"
+-    """Which processes export: ``all_ranks`` | ``single_rank`` | ``sampled`` |
+-    ``first_rank_per_node``.
+-
+-    Defaults to ``all_ranks``, unlike NeMo-RL and Megatron-LM which default to
+-    ``single_rank``. Those run one process tree per job where rank 0 sees a
+-    representative slice; Gym runs N independent server processes, each rank 0 of its own
+-    world. Silencing any of them puts a hole in the middle of every distributed trace."""
+-
+-    export_rank: int = -1
+-    """For ``single_rank``: which rank exports (``-1`` = last rank)."""
+-
+     traces_enabled: bool = True
+     """Emit trace spans."""
+ 
+diff -ruN /opt/pristine/workspace/Gym/nemo_gym/telemetry/setup.py ./nemo_gym/telemetry/setup.py
+--- /opt/pristine/workspace/Gym/nemo_gym/telemetry/setup.py	2026-11-13 04:09:09.000000000 +0000
++++ ./nemo_gym/telemetry/setup.py	2026-11-13 04:34:05.000000000 +0000
+@@ -32,10 +32,16 @@
+   ``SimpleServer.run_webserver``. It reads that propagated environment and builds this
+   process's providers.
+ 
+-``export_strategy`` defaults to ``all_ranks`` here rather than ``single_rank``. Each Gym
+-server is rank 0 of its own world of 1, so a rank-based filter would either silence every
+-process or none; and silencing any one of them puts a hole in the middle of the
+-distributed trace this integration exists to produce.
++Every Gym server reports itself as rank 0 of a world of 1 through lens's ``nv.dl.rank`` /
++``nv.dl.world_size`` resource attributes. There is no export filtering to go with them:
++lens has no notion of rank, and a rank-based filter over N single-process worlds would
++either silence every Gym server or none — and silencing any one of them puts a hole in the
++middle of the distributed trace this integration exists to produce.
++
++Lens allows one ``setup_telemetry`` per process, and Gym is not always the library that
++gets there first: inside a NeMo-RL job, RL has already initialised lens by the time a Gym
++server starts. :func:`init_telemetry` detects that and adopts the existing providers
++instead of setting lens up again — see :func:`_adopt_existing_telemetry`.
+ 
+ Importing this module never requires nemo-lens: every lens import is function-local and
+ guarded. With lens absent, or ``enabled: false``, the init functions return ``None`` and
+@@ -69,6 +75,11 @@
+ _INITIALISED = False
+ _INIT_LOCK = threading.Lock()
+ 
++#: False when :func:`init_telemetry` adopted providers another library set up. Gym must
++#: not flush or shut those down — the owner's own terminal path does that, and doing it
++#: early would silence the rest of its job.
++_OWNS_PROVIDERS = False
++
+ #: ``NemoLensConfig.from_env`` reads ``NEMO_GYM_OTEL_<KEY>`` first, then ``NEMO_LENS_<KEY>``.
+ #: The fallback is what makes the documented ``NEMO_LENS_ENABLED=1`` work unchanged.
+ _OTEL_PREFIX = "NEMO_GYM_OTEL"
+@@ -91,8 +102,6 @@
+ _ENV_FIELD_MAP = {
+     "enabled": f"{_OTEL_PREFIX}_ENABLED",
+     "span_groups": f"{_OTEL_PREFIX}_SPAN_GROUPS",
+-    "export_strategy": f"{_OTEL_PREFIX}_EXPORT_STRATEGY",
+-    "export_rank": f"{_OTEL_PREFIX}_EXPORT_RANK",
+     "traces_enabled": f"{_OTEL_PREFIX}_TRACES_ENABLED",
+     "metrics_enabled": f"{_OTEL_PREFIX}_METRICS_ENABLED",
+     "logs_enabled": f"{_OTEL_PREFIX}_LOGS_ENABLED",
+@@ -335,10 +344,22 @@
+     Only values constant for this process's whole life belong here — anything that varies
+     per request is a span attribute instead
+     (``kb/knowledge/conventions/telemetry-classification.md``).
++
++    The rank pair is how a Gym server names itself to lens, which has no notion of rank
++    of its own. Every Gym server is its own world of one, so the values are constants
++    rather than parameters; supplying them is also what stops lens warning that this
++    process cannot be filtered by rank and what gives it a per-process
++    ``service.instance.id``.
+     """
++    from nemo.lens.semconv import NV_DL_RANK, NV_DL_WORLD_SIZE
++
+     from nemo_gym.package_info import __version__
+ 
+-    attrs: dict[str, Any] = {"nemo.gym.version": __version__}
++    attrs: dict[str, Any] = {
++        "nemo.gym.version": __version__,
++        NV_DL_RANK: 0,
++        NV_DL_WORLD_SIZE: 1,
++    }
+     if server_name:
+         attrs["nemo.gym.server.name"] = server_name
+     if server_type:
+@@ -346,12 +367,36 @@
+     return attrs
+ 
+ 
++def _lens_is_already_set_up() -> bool:
++    """True when another library already called ``setup_telemetry`` in this process.
++
++    Lens exposes no public signal for this; ``nemo.lens.handle._INITIALIZED`` is the only
++    one there is, and it is set exactly when an enabled setup succeeded.
++    """
++    from nemo.lens import handle as lens_handle
++
++    return lens_handle._INITIALIZED
++
++
++def _adopt_existing_telemetry() -> "TelemetryHandle":
++    """Wrap the providers another library already installed in a handle of our own.
++
++    Lens permits one ``setup_telemetry`` per process and raises on a second call, so a
++    Gym server running inside a NeMo-RL job cannot build its own. It joins the owner's
++    instead: the owner's service name, exporter and span-group spec apply, and Gym's
++    ``telemetry:`` block is ignored for this process. Gym's groups still light up,
++    because presets union across registry namespaces and importing
++    :mod:`nemo_gym.telemetry.span_groups` re-resolves the owner's spec against them.
++    """
++    from nemo.lens import TelemetryHandle, get_meter, get_tracer
++
++    return TelemetryHandle(tracer=get_tracer(), meter=get_meter(), is_exporting=True)
++
++
+ def init_telemetry(
+     server_name: Optional[str] = None,
+     server_type: Optional[str] = None,
+     resource_attributes: Optional[dict] = None,
+-    rank: int = 0,
+-    world_size: int = 1,
+ ) -> Optional["TelemetryHandle"]:
+     """Initialise this process's telemetry. Call once per process; idempotent.
+ 
+@@ -363,16 +408,15 @@
+             Used to disambiguate ``service.name`` across the fleet.
+         server_type: ``resources_servers`` | ``responses_api_agents`` |
+             ``responses_api_models``, or ``orchestrator`` for the CLI.
+-        resource_attributes: Extra process-lifetime attributes to merge.
+-        rank / world_size: Passed to the export strategy. Each Gym server process is rank
+-            0 of a world of 1 by default, which is why ``all_ranks`` is the default
+-            strategy.
++        resource_attributes: Extra process-lifetime attributes to merge. Ignored when
++            another library owns this process's lens setup, since its resource is already
++            built.
+ 
+     Returns:
+         The :class:`TelemetryHandle`, or ``None`` when nemo-lens is absent or telemetry is
+         disabled. Never raises: a telemetry failure must not take a server down.
+     """
+-    global _TELEMETRY_HANDLE, _INITIALISED
++    global _TELEMETRY_HANDLE, _INITIALISED, _OWNS_PROVIDERS
+     # The whole check-and-set plus the actual setup_telemetry() call is one critical
+     # section: without the lock, two threads can both observe `_INITIALISED is False`
+     # before either sets it and both call setup_telemetry, which nemo-lens raises on for
+@@ -393,13 +437,23 @@
+             logger.debug("nemo-lens is not installed; telemetry stays disabled")
+             return None
+ 
+-        from nemo_gym.telemetry.span_groups import GymSpanGroup
++        # Importing the module is what declares Gym's groups and presets to lens's
++        # registry, so it has to happen before anything resolves a span-group spec —
++        # including the owner's, which is re-resolved as a side effect of registering.
++        from nemo_gym.telemetry import span_groups  # noqa: F401
++
++        if _lens_is_already_set_up():
++            _TELEMETRY_HANDLE = _adopt_existing_telemetry()
++            logger.info(
++                "nemo-lens telemetry was already initialised in this process by another "
++                "library; Gym is joining that setup, so its own telemetry config is ignored here"
++            )
++            return _TELEMETRY_HANDLE
+ 
+         try:
+             config = NemoLensConfig.from_env(
+                 prefix=_OTEL_PREFIX,
+                 fallback_prefix=_OTEL_FALLBACK_PREFIX,
+-                span_group_cls=GymSpanGroup,
+             )
+         except ValueError:
+             logger.warning("nemo-lens: invalid telemetry environment; telemetry disabled", exc_info=True)
+@@ -421,12 +475,13 @@
+             attrs.update(resource_attributes)
+ 
+         try:
+-            handle = setup_telemetry(config, rank=rank, world_size=world_size, resource_attributes=attrs)
++            handle = setup_telemetry(config, resource_attributes=attrs)
+         except Exception:
+             logger.warning("nemo-lens: telemetry setup failed; continuing without it", exc_info=True)
+             return None
+ 
+         _TELEMETRY_HANDLE = handle
++        _OWNS_PROVIDERS = True
+ 
+         if config.logs_enabled and handle.is_exporting:
+             try:
+@@ -454,11 +509,14 @@
+ def shutdown_telemetry(timeout_ms: int = 5000) -> None:
+     """Flush and shut down this process's telemetry providers.
+ 
++    A no-op when the providers belong to another library: shutting those down would
++    silence the rest of its job, and its own terminal path flushes them anyway.
++
+     Idempotent — ``TelemetryHandle.shutdown`` guards against a second call, and Gym
+     reaches this from more than one terminal path. Never raises.
+     """
+     handle = _TELEMETRY_HANDLE
+-    if handle is None:
++    if handle is None or not _OWNS_PROVIDERS:
+         return
+     try:
+         handle.shutdown(timeout_ms=timeout_ms)
+@@ -472,6 +530,7 @@
+     Test-only. Production code has exactly one init per process, which is what
+     ``_INITIALISED`` enforces.
+     """
+-    global _TELEMETRY_HANDLE, _INITIALISED
++    global _TELEMETRY_HANDLE, _INITIALISED, _OWNS_PROVIDERS
+     _TELEMETRY_HANDLE = None
+     _INITIALISED = False
++    _OWNS_PROVIDERS = False
+diff -ruN /opt/pristine/workspace/Gym/nemo_gym/telemetry/span_groups.py ./nemo_gym/telemetry/span_groups.py
+--- /opt/pristine/workspace/Gym/nemo_gym/telemetry/span_groups.py	2026-11-13 04:09:09.000000000 +0000
++++ ./nemo_gym/telemetry/span_groups.py	2026-11-13 04:36:12.000000000 +0000
+@@ -15,12 +15,20 @@
+ """NeMo Gym span groups — the knob that decides which spans exist at all.
+ 
+ A span group is checked at every instrumentation site before any work happens, so a
+-disabled group costs one frozenset membership test. ``GymSpanGroup`` extends the shared
+-``nemo.lens.groups.SpanGroup`` with Gym-shaped groups and replaces its training-oriented
+-presets with rollout-oriented ones.
++disabled group costs one frozenset membership test.
+ 
+-Span groups live downstream, in the consumer, not in nemo-lens — the same call the
+-NeMo-RL integration made (``RLSpanGroup``), and the direction lens itself is heading.
++nemo-lens names no groups of its own. Each consuming library declares what it emits into
++``nemo.lens.groups.SpanRegistry`` under its own namespace, and importing this module is
++what performs that declaration for Gym — the same pattern NeMo-RL's span groups follow.
++``GymSpanGroup`` is therefore a plain holder of string constants rather than a subclass of
++anything: the constants are what call sites reference, and the registry is what answers
++:meth:`GymSpanGroup.resolve`.
++
++Only the groups Gym actually emits under are declared. The training-oriented groups Gym
++used to inherit (``checkpoint``, ``step``, ``optimizer``, ...) belong to whichever library
++emits them; when NeMo-RL or Megatron-LM shares the process it registers its own, and
++presets union across namespaces, so a spec of ``default`` means every registered
++library's default rather than whichever one registered last.
+ 
+ Presets
+ -------
+@@ -30,17 +38,12 @@
+     agent, model, and resources server processes** — the whole point of the integration
+     works without tuning.
+ ``per_rollout``
+-    The spine plus per-request detail (``verify``, ``agent``, ``model_call``,
+-    ``tool_call``). Omits ``job`` so each rollout is its own bounded root trace rather
+-    than nesting every rollout under one run-long span — the same reasoning behind
+-    NeMo-RL's ``per_step``.
++    The spine plus per-request detail (``verify``, ``agent``, ``model_call``). Omits
++    ``job`` so each rollout is its own bounded root trace rather than nesting every
++    rollout under one run-long span — the same reasoning behind NeMo-RL's ``per_step``.
+ ``all``
+-    Every group, including ``sandbox`` and the groups inherited from nemo-lens.
+-
+-Only groups Gym actually emits under appear in ``default`` and ``per_rollout``. The
+-training-oriented groups inherited from ``nemo.lens.groups.SpanGroup`` (``checkpoint``,
+-``step``, ``optimizer``, ``evaluate``, ...) remain resolvable, and are reachable through
+-``all``, but no Gym call site emits under them.
++    nemo-lens's built-in wildcard over every group registered in the process. The
++    registry reserves the name, so Gym does not declare it.
+ 
+ There is deliberately no ``tool_call`` or ``dataset`` group. A resources-server tool call
+ is already a SERVER span named after its route (``POST /get_weather``), which answers the
+@@ -54,64 +57,24 @@
+ reason.
+ """
+ 
++import logging
+ from typing import ClassVar, Final
+ 
++from nemo_gym.telemetry._fallbacks import SpanRegistry
+ 
+-try:
+-    from nemo.lens.groups import SpanGroup
+-except ImportError:
+-    # TODO(ahmadki): SpanGroups are moving from nemo-lens to downstream consumers, at
+-    # which point this stub and the try/except disappear and GymSpanGroup stands alone.
+-    class SpanGroup:  # type: ignore[no-redef]
+-        """Minimal stub used when nemo-lens is not installed.
+-
+-        Mirrors ``nemo.lens.groups.SpanGroup`` at commit ``b85578fc``. ``resolve()``
+-        raises rather than returning a wrong answer: without lens there is nothing to
+-        enable, and silently returning an empty set would make a typo in
+-        ``telemetry.span_groups`` indistinguishable from a working config.
+-        """
+ 
+-        JOB = "job"
+-        CHECKPOINT = "checkpoint"
+-        EVALUATE = "evaluate"
+-        MODEL_INIT = "model_init"
+-        LOAD_CHECKPOINT = "load_checkpoint"
+-        STEP = "step"
+-        FORWARD_BACKWARD = "forward_backward"
+-        OPTIMIZER = "optimizer"
+-
+-        ALL_GROUPS: Final[frozenset] = frozenset(
+-            [
+-                JOB,
+-                CHECKPOINT,
+-                EVALUATE,
+-                MODEL_INIT,
+-                LOAD_CHECKPOINT,
+-                STEP,
+-                FORWARD_BACKWARD,
+-                OPTIMIZER,
+-            ]
+-        )
++logger = logging.getLogger(__name__)
+ 
+-        _PRESETS: ClassVar[dict] = {
+-            "default": frozenset([JOB, CHECKPOINT, EVALUATE]),
+-            "per_step": frozenset(
+-                [JOB, CHECKPOINT, EVALUATE, MODEL_INIT, LOAD_CHECKPOINT, STEP, FORWARD_BACKWARD, OPTIMIZER]
+-            ),
+-            "all": ALL_GROUPS,
+-        }
+-
+-        @classmethod
+-        def resolve(cls, spec: str) -> frozenset:
+-            raise RuntimeError("SpanGroup.resolve() requires nemo-lens. Install it with: uv sync --extra telemetry")
++#: The nemo-lens registry namespace Gym owns. One namespace per library, which is what
++#: lets Gym and NeMo-RL both declare groups in a single process.
++NAMESPACE = "nemo_gym"
+ 
+ 
+-class GymSpanGroup(SpanGroup):
++class GymSpanGroup:
+     """Span groups for NeMo Gym instrumentation."""
+ 
+-    # ------------------------------------------------------------------ #
+-    # Gym-specific groups
+-    # ------------------------------------------------------------------ #
++    JOB = "job"
++    """Rollout-collection run spans — one per ``gym env test`` / eval run."""
+ 
+     SERVER = "server"
+     """Inbound FastAPI request spans on every Gym server process. The ingress half of
+@@ -141,8 +104,9 @@
+     # All groups and presets
+     # ------------------------------------------------------------------ #
+ 
+-    ALL_GROUPS: Final[frozenset] = SpanGroup.ALL_GROUPS | frozenset(
++    ALL_GROUPS: Final[frozenset] = frozenset(
+         [
++            JOB,
+             SERVER,
+             HTTP_CLIENT,
+             ROLLOUT,
+@@ -157,11 +121,62 @@
+     #: processes. Every preset is a superset of this.
+     CROSS_PROCESS_SPINE: Final[frozenset] = frozenset([SERVER, HTTP_CLIENT, ROLLOUT])
+ 
++    #: Gym's contribution to each preset name. ``all`` is absent because the registry
++    #: owns it as a wildcard over every namespace, and reserves the name.
+     _PRESETS: ClassVar[dict] = {
+-        "default": frozenset([SpanGroup.JOB]) | CROSS_PROCESS_SPINE,
++        "default": frozenset([JOB]) | CROSS_PROCESS_SPINE,
+         # NOTE: ``per_rollout`` deliberately omits ``job`` so each rollout is its own root
+         # trace with a bounded span count. ``job`` wraps a whole eval run and lives in
+         # ``default`` and ``all``.
+         "per_rollout": frozenset([VERIFY, AGENT, MODEL_CALL]) | CROSS_PROCESS_SPINE,
+-        "all": ALL_GROUPS,
+     }
++
++    @classmethod
++    def resolve(cls, spec: str) -> frozenset:
++        """Resolve a span-group spec against nemo-lens's registry.
++
++        An entry naming nothing registered is reported and dropped rather than raised:
++        a spec is job-wide while a registry is per process, so a name that is valid in
++        the orchestrator may belong to a library a given server never imports.
++        """
++        enabled, pending = SpanRegistry.resolve(spec)
++        if pending:
++            logger.warning(
++                "span_groups %r names %s, which no library registered in this process "
++                "provides; nothing will be emitted for those. Registered groups: %s",
++                spec,
++                sorted(pending),
++                sorted(SpanRegistry.groups()),
++            )
++        return enabled
++
++
++def register_span_groups() -> None:
++    """Declare Gym's span groups and presets to nemo-lens.
++
++    Called when this module is imported, which is what puts the declaration in place
++    before ``setup_telemetry`` resolves a user's spec: every instrumentation site imports
++    ``GymSpanGroup`` from here, so reaching one at all means the groups are registered.
++
++    ``allow_override=True`` keeps a repeated registration from raising. Gym is the sole
++    owner of its namespace, and this runs during an import, where there is no caller in a
++    position to catch anything — which is also why a registry that refuses the
++    declaration is logged rather than propagated: instrumentation sites import this
++    module at module scope, so raising here would turn a telemetry problem into
++    ``import nemo_gym.server_utils`` failing.
++    """
++    try:
++        SpanRegistry.register(
++            NAMESPACE,
++            groups=GymSpanGroup.ALL_GROUPS,
++            presets=GymSpanGroup._PRESETS,
++            allow_override=True,
++        )
++    except Exception:
++        logger.warning(
++            "nemo-lens: could not register Gym's span groups; no Gym span will be emitted",
++            exc_info=True,
++        )
++
++
++register_span_groups()
+diff -ruN /opt/pristine/workspace/Gym/nemo_gym/telemetry/spans.py ./nemo_gym/telemetry/spans.py
+--- /opt/pristine/workspace/Gym/nemo_gym/telemetry/spans.py	2026-11-13 04:09:09.000000000 +0000
++++ ./nemo_gym/telemetry/spans.py	2026-11-13 04:34:32.000000000 +0000
+@@ -21,7 +21,7 @@
+ called the model server, so Jaeger/Tempo/Honeycomb service maps lose the edge and
+ client-vs-server latency attribution stops working.
+ 
+-Gym is pinned to nemo-lens ``b85578fc``, so rather than change lens this module creates
++Gym tracks a pinned nemo-lens commit, so rather than change lens this module creates
+ that one span directly against the OTel API. Adding a ``kind`` parameter to
+ ``managed_span`` is the proper fix and is raised as a decision in the PR body; when it
+ lands, delete this module and pass ``kind=`` instead.
+diff -ruN /opt/pristine/workspace/Gym/outputs/2026-11-13/04-41-03/.hydra/config.yaml ./outputs/2026-11-13/04-41-03/.hydra/config.yaml
+--- /opt/pristine/workspace/Gym/outputs/2026-11-13/04-41-03/.hydra/config.yaml	1970-01-01 00:00:00.000000000 +0000
++++ ./outputs/2026-11-13/04-41-03/.hydra/config.yaml	2026-11-13 04:41:03.000000000 +0000
+@@ -0,0 +1 @@
++{}
+diff -ruN /opt/pristine/workspace/Gym/outputs/2026-11-13/04-41-03/.hydra/hydra.yaml ./outputs/2026-11-13/04-41-03/.hydra/hydra.yaml
+--- /opt/pristine/workspace/Gym/outputs/2026-11-13/04-41-03/.hydra/hydra.yaml	1970-01-01 00:00:00.000000000 +0000
++++ ./outputs/2026-11-13/04-41-03/.hydra/hydra.yaml	2026-11-13 04:41:03.000000000 +0000
+@@ -0,0 +1,154 @@
++hydra:
++  run:
++    dir: outputs/${now:%Y-%m-%d}/${now:%H-%M-%S}
++  sweep:
++    dir: multirun/${now:%Y-%m-%d}/${now:%H-%M-%S}
++    subdir: ${hydra.job.num}
++  launcher:
++    _target_: hydra._internal.core_plugins.basic_launcher.BasicLauncher
++  sweeper:
++    _target_: hydra._internal.core_plugins.basic_sweeper.BasicSweeper
++    max_batch_size: null
++    params: null
++  help:
++    app_name: ${hydra.job.name}
++    header: '${hydra.help.app_name} is powered by Hydra.
++
++      '
++    footer: 'Powered by Hydra (https://hydra.cc)
++
++      Use --hydra-help to view Hydra specific help
++
++      '
++    template: '${hydra.help.header}
++
++      == Configuration groups ==
++
++      Compose your configuration from those groups (group=option)
++
++
++      $APP_CONFIG_GROUPS
++
++
++      == Config ==
++
++      Override anything in the config (foo.bar=value)
++
++
++      $CONFIG
++
++
++      ${hydra.help.footer}
++
++      '
++  hydra_help:
++    template: 'Hydra (${hydra.runtime.version})
++
++      See https://hydra.cc for more info.
++
++
++      == Flags ==
++
++      $FLAGS_HELP
++
++
++      == Configuration groups ==
++
++      Compose your configuration from those groups (For example, append hydra/job_logging=disabled
++      to command line)
++
++
++      $HYDRA_CONFIG_GROUPS
++
++
++      Use ''--cfg hydra'' to Show the Hydra config.
++
++      '
++    hydra_help: ???
++  hydra_logging:
++    version: 1
++    formatters:
++      simple:
++        format: '[%(asctime)s][HYDRA] %(message)s'
++    handlers:
++      console:
++        class: logging.StreamHandler
++        formatter: simple
++        stream: ext://sys.stdout
++    root:
++      level: INFO
++      handlers:
++      - console
++    loggers:
++      logging_example:
++        level: DEBUG
++    disable_existing_loggers: false
++  job_logging:
++    version: 1
++    formatters:
++      simple:
++        format: '[%(asctime)s][%(name)s][%(levelname)s] - %(message)s'
++    handlers:
++      console:
++        class: logging.StreamHandler
++        formatter: simple
++        stream: ext://sys.stdout
++      file:
++        class: logging.FileHandler
++        formatter: simple
++        filename: ${hydra.runtime.output_dir}/${hydra.job.name}.log
++    root:
++      level: INFO
++      handlers:
++      - console
++      - file
++    disable_existing_loggers: false
++  env: {}
++  mode: RUN
++  searchpath: []
++  callbacks: {}
++  output_subdir: .hydra
++  overrides:
++    hydra:
++    - hydra.mode=RUN
++    task: []
++  job:
++    name: global_config
++    chdir: null
++    override_dirname: ''
++    id: ???
++    num: ???
++    config_name: null
++    env_set: {}
++    env_copy: []
++    config:
++      override_dirname:
++        kv_sep: '='
++        item_sep: ','
++        exclude_keys: []
++  runtime:
++    version: 1.3.6
++    version_base: '1.3'
++    cwd: /workspace/Gym
++    config_sources:
++    - path: hydra.conf
++      schema: pkg
++      provider: hydra
++    - path: nemo_gym
++      schema: pkg
++      provider: main
++    - path: ''
++      schema: structured
++      provider: schema
++    output_dir: /workspace/Gym/outputs/2026-11-13/04-41-03
++    choices:
++      hydra/env: default
++      hydra/callbacks: null
++      hydra/job_logging: default
++      hydra/hydra_logging: default
++      hydra/hydra_help: default
++      hydra/help: default
++      hydra/sweeper: basic
++      hydra/launcher: basic
++      hydra/output: default
++  verbose: false
+diff -ruN /opt/pristine/workspace/Gym/outputs/2026-11-13/04-41-03/.hydra/overrides.yaml ./outputs/2026-11-13/04-41-03/.hydra/overrides.yaml
+--- /opt/pristine/workspace/Gym/outputs/2026-11-13/04-41-03/.hydra/overrides.yaml	1970-01-01 00:00:00.000000000 +0000
++++ ./outputs/2026-11-13/04-41-03/.hydra/overrides.yaml	2026-11-13 04:41:03.000000000 +0000
+@@ -0,0 +1 @@
++[]
+diff -ruN /opt/pristine/workspace/Gym/outputs/2026-11-13/04-41-03/global_config.log ./outputs/2026-11-13/04-41-03/global_config.log
+--- /opt/pristine/workspace/Gym/outputs/2026-11-13/04-41-03/global_config.log	1970-01-01 00:00:00.000000000 +0000
++++ ./outputs/2026-11-13/04-41-03/global_config.log	2026-11-13 04:42:06.000000000 +0000
+@@ -0,0 +1,259 @@
++[2026-11-13 04:41:03,793][nemo_gym.global_config][WARNING] - Config path `environments/reasoning_gym_claude_code/config.yaml` is deprecated; use `environments/claude_code_reasoning_gym/config.yaml`.
++[2026-11-13 04:41:03,798][nemo_gym.global_config][WARNING] - Config path `environments/reasoning_gym_hermes/config.yaml` is deprecated; use `environments/hermes_reasoning_gym/config.yaml`.
++[2026-11-13 04:41:03,803][nemo_gym.global_config][WARNING] - Config path `environments/reasoning_gym_orchestrator/config.yaml` is deprecated; use `environments/langgraph_orchestrator_reasoning_gym/config.yaml`.
++[2026-11-13 04:41:03,808][nemo_gym.global_config][WARNING] - Config path `environments/reasoning_gym_parallel_thinking/config.yaml` is deprecated; use `environments/langgraph_parallel_thinking_reasoning_gym/config.yaml`.
++[2026-11-13 04:41:03,813][nemo_gym.global_config][WARNING] - Config path `environments/reasoning_gym_reflection/config.yaml` is deprecated; use `environments/langgraph_reflection_reasoning_gym/config.yaml`.
++[2026-11-13 04:41:03,817][nemo_gym.global_config][WARNING] - Config path `environments/reasoning_gym_rewoo/config.yaml` is deprecated; use `environments/langgraph_rewoo_reasoning_gym/config.yaml`.
++[2026-11-13 04:41:03,822][nemo_gym.global_config][WARNING] - Config path `responses_api_agents/stirrup_agent/configs/stirrup_gdpval.yaml` is deprecated; use `responses_api_agents/stirrup_agent/configs/stirrup_agent.yaml`.
++[2026-11-13 04:41:03,827][nemo_gym.global_config][WARNING] - Config path `responses_api_agents/tau2/configs/tau2_agent.yaml` is deprecated; use `responses_api_agents/tau2/configs/tau2.yaml`.
++[2026-11-13 04:41:03,831][nemo_gym.global_config][WARNING] - Config path `responses_api_agents/verifiers_agent/configs/acereason-math.yaml` is deprecated; use `responses_api_agents/verifiers_agent/configs/verifiers_agent.yaml`.
++[2026-11-13 04:41:03,837][nemo_gym.global_config][WARNING] - Legacy agent names are deprecated; use `reasoning_gym_claude_code_agent` -> `claude_code_reasoning_gym_agent`.
++[2026-11-13 04:41:03,839][nemo_gym.global_config][WARNING] - Legacy agent names are deprecated; use `reasoning_gym_hermes_agent` -> `hermes_reasoning_gym_agent`.
++[2026-11-13 04:41:03,841][nemo_gym.global_config][WARNING] - Legacy agent names are deprecated; use `reasoning_gym_orchestrator_agent` -> `langgraph_orchestrator_reasoning_gym_agent`.
++[2026-11-13 04:41:03,842][nemo_gym.global_config][WARNING] - Legacy agent names are deprecated; use `reasoning_gym_parallel_thinking_agent` -> `langgraph_parallel_thinking_reasoning_gym_agent`.
++[2026-11-13 04:41:03,845][nemo_gym.global_config][WARNING] - Legacy agent names are deprecated; use `reasoning_gym_reflection_agent` -> `langgraph_reflection_reasoning_gym_agent`.
++[2026-11-13 04:41:03,846][nemo_gym.global_config][WARNING] - Legacy agent names are deprecated; use `reasoning_gym_rewoo_agent` -> `langgraph_rewoo_reasoning_gym_agent`.
++[2026-11-13 04:41:21,817][nemo_gym.sandbox.providers.local.provider][WARNING] - Local sandbox provider ignores image, ttl_s, ready_timeout_s, ports and all resource limits. Commands run unconfined on the host.
++[2026-11-13 04:41:21,824][nemo_gym.sandbox.providers.local.provider][WARNING] - Local sandbox provider ignores image and all resource limits. Commands run unconfined on the host.
++[2026-11-13 04:41:21,827][nemo_gym.sandbox.providers.local.provider][WARNING] - Local sandbox provider ignores image and all resource limits. Commands run unconfined on the host.
++[2026-11-13 04:41:23,651][aiohttp.access][INFO] - 127.0.0.1 [13/Nov/2026:04:41:23 +0000] "POST /echo HTTP/1.1" 200 209 "-" "python-httpx/0.28.1"
++[2026-11-13 04:41:23,652][aiohttp.access][INFO] - 127.0.0.1 [13/Nov/2026:04:41:23 +0000] "GET /echo HTTP/1.1" 200 209 "-" "python-httpx/0.28.1"
++[2026-11-13 04:41:23,706][aiohttp.access][INFO] - 127.0.0.1 [13/Nov/2026:04:41:23 +0000] "GET /hold HTTP/1.1" 200 209 "-" "python-httpx/0.28.1"
++[2026-11-13 04:41:23,707][aiohttp.access][INFO] - 127.0.0.1 [13/Nov/2026:04:41:23 +0000] "GET /echo HTTP/1.1" 200 209 "-" "python-httpx/0.28.1"
++[2026-11-13 04:41:23,731][aiohttp.access][INFO] - 127.0.0.1 [13/Nov/2026:04:41:23 +0000] "GET /broken HTTP/1.1" 200 158 "-" "python-httpx/0.28.1"
++[2026-11-13 04:41:23,732][aiohttp.access][INFO] - 127.0.0.1 [13/Nov/2026:04:41:23 +0000] "GET /echo HTTP/1.1" 200 209 "-" "python-httpx/0.28.1"
++[2026-11-13 04:41:23,735][aiohttp.access][INFO] - 127.0.0.1 [13/Nov/2026:04:41:23 +0000] "POST /sandboxes HTTP/1.1" 429 191 "-" "python-httpx/0.28.1"
++[2026-11-13 04:41:23,735][nemo_gym.sandbox.providers._http_transport][WARNING] - Sandbox HTTP request rate limited; method=POST host=127.0.0.1 retry=1/3 sleep_s=27.0
++[2026-11-13 04:41:23,735][aiohttp.access][INFO] - 127.0.0.1 [13/Nov/2026:04:41:23 +0000] "POST /sandboxes HTTP/1.1" 200 209 "-" "python-httpx/0.28.1"
++[2026-11-13 04:41:23,738][aiohttp.access][INFO] - 127.0.0.1 [13/Nov/2026:04:41:23 +0000] "POST /sandboxes HTTP/1.1" 429 194 "-" "python-httpx/0.28.1"
++[2026-11-13 04:41:23,738][nemo_gym.sandbox.providers._http_transport][WARNING] - Sandbox HTTP request rate limited; method=POST host=127.0.0.1 retry=1/3 sleep_s=120.0
++[2026-11-13 04:41:23,739][aiohttp.access][INFO] - 127.0.0.1 [13/Nov/2026:04:41:23 +0000] "POST /sandboxes HTTP/1.1" 200 209 "-" "python-httpx/0.28.1"
++[2026-11-13 04:41:23,741][aiohttp.access][INFO] - 127.0.0.1 [13/Nov/2026:04:41:23 +0000] "POST /sandboxes HTTP/1.1" 429 190 "-" "python-httpx/0.28.1"
++[2026-11-13 04:41:23,742][nemo_gym.sandbox.providers._http_transport][WARNING] - Sandbox HTTP request rate limited; method=POST host=127.0.0.1 retry=1/3 sleep_s=0.0
++[2026-11-13 04:41:23,743][aiohttp.access][INFO] - 127.0.0.1 [13/Nov/2026:04:41:23 +0000] "POST /sandboxes HTTP/1.1" 200 209 "-" "python-httpx/0.28.1"
++[2026-11-13 04:41:23,745][aiohttp.access][INFO] - 127.0.0.1 [13/Nov/2026:04:41:23 +0000] "POST /sandboxes HTTP/1.1" 429 218 "-" "python-httpx/0.28.1"
++[2026-11-13 04:41:23,745][nemo_gym.sandbox.providers._http_transport][WARNING] - Sandbox HTTP request rate limited; method=POST host=127.0.0.1 retry=1/3 sleep_s=27.0
++[2026-11-13 04:41:23,746][aiohttp.access][INFO] - 127.0.0.1 [13/Nov/2026:04:41:23 +0000] "POST /sandboxes HTTP/1.1" 200 209 "-" "python-httpx/0.28.1"
++[2026-11-13 04:41:23,749][aiohttp.access][INFO] - 127.0.0.1 [13/Nov/2026:04:41:23 +0000] "POST /sandboxes HTTP/1.1" 429 218 "-" "python-httpx/0.28.1"
++[2026-11-13 04:41:23,749][nemo_gym.sandbox.providers._http_transport][WARNING] - Sandbox HTTP request rate limited; method=POST host=127.0.0.1 retry=1/3 sleep_s=0.0
++[2026-11-13 04:41:23,749][aiohttp.access][INFO] - 127.0.0.1 [13/Nov/2026:04:41:23 +0000] "POST /sandboxes HTTP/1.1" 200 209 "-" "python-httpx/0.28.1"
++[2026-11-13 04:41:23,752][aiohttp.access][INFO] - 127.0.0.1 [13/Nov/2026:04:41:23 +0000] "POST /sandboxes HTTP/1.1" 429 174 "-" "python-httpx/0.28.1"
++[2026-11-13 04:41:23,752][nemo_gym.sandbox.providers._http_transport][WARNING] - Sandbox HTTP request rate limited; method=POST host=127.0.0.1 retry=1/3 sleep_s=1.0
++[2026-11-13 04:41:23,753][aiohttp.access][INFO] - 127.0.0.1 [13/Nov/2026:04:41:23 +0000] "POST /sandboxes HTTP/1.1" 200 209 "-" "python-httpx/0.28.1"
++[2026-11-13 04:41:23,755][aiohttp.access][INFO] - 127.0.0.1 [13/Nov/2026:04:41:23 +0000] "POST /sandboxes HTTP/1.1" 429 196 "-" "python-httpx/0.28.1"
++[2026-11-13 04:41:23,755][nemo_gym.sandbox.providers._http_transport][WARNING] - Sandbox HTTP request rate limited; method=POST host=127.0.0.1 retry=1/3 sleep_s=1.0
++[2026-11-13 04:41:23,756][aiohttp.access][INFO] - 127.0.0.1 [13/Nov/2026:04:41:23 +0000] "POST /sandboxes HTTP/1.1" 200 209 "-" "python-httpx/0.28.1"
++[2026-11-13 04:41:23,758][aiohttp.access][INFO] - 127.0.0.1 [13/Nov/2026:04:41:23 +0000] "POST /sandboxes HTTP/1.1" 429 189 "-" "python-httpx/0.28.1"
++[2026-11-13 04:41:23,759][nemo_gym.sandbox.providers._http_transport][WARNING] - Sandbox HTTP request rate limited; method=POST host=127.0.0.1 retry=1/3 sleep_s=1.0
++[2026-11-13 04:41:23,759][aiohttp.access][INFO] - 127.0.0.1 [13/Nov/2026:04:41:23 +0000] "POST /sandboxes HTTP/1.1" 200 209 "-" "python-httpx/0.28.1"
++[2026-11-13 04:41:23,762][aiohttp.access][INFO] - 127.0.0.1 [13/Nov/2026:04:41:23 +0000] "POST /sandboxes HTTP/1.1" 429 191 "-" "python-httpx/0.28.1"
++[2026-11-13 04:41:23,762][nemo_gym.sandbox.providers._http_transport][WARNING] - Sandbox HTTP request rate limited; method=POST host=127.0.0.1 retry=1/3 sleep_s=1.0
++[2026-11-13 04:41:23,763][aiohttp.access][INFO] - 127.0.0.1 [13/Nov/2026:04:41:23 +0000] "POST /sandboxes HTTP/1.1" 200 209 "-" "python-httpx/0.28.1"
++[2026-11-13 04:41:23,766][aiohttp.access][INFO] - 127.0.0.1 [13/Nov/2026:04:41:23 +0000] "POST /sandboxes HTTP/1.1" 429 192 "-" "python-httpx/0.28.1"
++[2026-11-13 04:41:23,766][nemo_gym.sandbox.providers._http_transport][WARNING] - Sandbox HTTP request rate limited; method=POST host=127.0.0.1 retry=1/3 sleep_s=1.0
++[2026-11-13 04:41:23,766][aiohttp.access][INFO] - 127.0.0.1 [13/Nov/2026:04:41:23 +0000] "POST /sandboxes HTTP/1.1" 200 209 "-" "python-httpx/0.28.1"
++[2026-11-13 04:41:23,769][aiohttp.access][INFO] - 127.0.0.1 [13/Nov/2026:04:41:23 +0000] "POST /sandboxes HTTP/1.1" 429 192 "-" "python-httpx/0.28.1"
++[2026-11-13 04:41:23,769][nemo_gym.sandbox.providers._http_transport][WARNING] - Sandbox HTTP request rate limited; method=POST host=127.0.0.1 retry=1/3 sleep_s=1.0
++[2026-11-13 04:41:23,769][aiohttp.access][INFO] - 127.0.0.1 [13/Nov/2026:04:41:23 +0000] "POST /sandboxes HTTP/1.1" 200 209 "-" "python-httpx/0.28.1"
++[2026-11-13 04:41:23,772][aiohttp.access][INFO] - 127.0.0.1 [13/Nov/2026:04:41:23 +0000] "POST /sandboxes HTTP/1.1" 429 174 "-" "python-httpx/0.28.1"
++[2026-11-13 04:41:23,772][nemo_gym.sandbox.providers._http_transport][WARNING] - Sandbox HTTP request rate limited; method=POST host=127.0.0.1 retry=1/3 sleep_s=1.0
++[2026-11-13 04:41:23,773][aiohttp.access][INFO] - 127.0.0.1 [13/Nov/2026:04:41:23 +0000] "POST /sandboxes HTTP/1.1" 429 174 "-" "python-httpx/0.28.1"
++[2026-11-13 04:41:23,773][nemo_gym.sandbox.providers._http_transport][WARNING] - Sandbox HTTP request rate limited; method=POST host=127.0.0.1 retry=2/3 sleep_s=2.0
++[2026-11-13 04:41:23,773][aiohttp.access][INFO] - 127.0.0.1 [13/Nov/2026:04:41:23 +0000] "POST /sandboxes HTTP/1.1" 429 174 "-" "python-httpx/0.28.1"
++[2026-11-13 04:41:23,773][nemo_gym.sandbox.providers._http_transport][WARNING] - Sandbox HTTP request rate limited; method=POST host=127.0.0.1 retry=3/3 sleep_s=4.0
++[2026-11-13 04:41:23,773][aiohttp.access][INFO] - 127.0.0.1 [13/Nov/2026:04:41:23 +0000] "POST /sandboxes HTTP/1.1" 429 174 "-" "python-httpx/0.28.1"
++[2026-11-13 04:41:23,774][aiohttp.access][INFO] - 127.0.0.1 [13/Nov/2026:04:41:23 +0000] "GET /echo HTTP/1.1" 200 209 "-" "python-httpx/0.28.1"
++[2026-11-13 04:41:23,777][aiohttp.access][INFO] - 127.0.0.1 [13/Nov/2026:04:41:23 +0000] "POST /command HTTP/1.1" 400 185 "-" "python-httpx/0.28.1"
++[2026-11-13 04:41:23,779][aiohttp.access][INFO] - 127.0.0.1 [13/Nov/2026:04:41:23 +0000] "POST /command HTTP/1.1" 401 186 "-" "python-httpx/0.28.1"
++[2026-11-13 04:41:23,782][aiohttp.access][INFO] - 127.0.0.1 [13/Nov/2026:04:41:23 +0000] "POST /command HTTP/1.1" 403 183 "-" "python-httpx/0.28.1"
++[2026-11-13 04:41:23,785][aiohttp.access][INFO] - 127.0.0.1 [13/Nov/2026:04:41:23 +0000] "POST /command HTTP/1.1" 500 195 "-" "python-httpx/0.28.1"
++[2026-11-13 04:41:23,788][aiohttp.access][INFO] - 127.0.0.1 [13/Nov/2026:04:41:23 +0000] "POST /command HTTP/1.1" 503 193 "-" "python-httpx/0.28.1"
++[2026-11-13 04:41:23,790][aiohttp.access][INFO] - 127.0.0.1 [13/Nov/2026:04:41:23 +0000] "POST /upload HTTP/1.1" 429 191 "-" "python-httpx/0.28.1"
++[2026-11-13 04:41:23,792][nemo_gym.sandbox.providers._http_transport][WARNING] - Sandbox HTTP request rate limited; method=POST host=sandbox.example retry=1/3 sleep_s=27.0
++[2026-11-13 04:41:23,939][nemo_gym.sandbox.providers.opensandbox.pty][WARNING] - PTY socket lost; re-attached session s-1 at offset 2
++[2026-11-13 04:41:23,941][nemo_gym.sandbox.providers.opensandbox.pty][WARNING] - PTY socket lost; re-attached session s-1 at offset 0
++[2026-11-13 04:41:23,941][nemo_gym.sandbox.providers.opensandbox.pty][WARNING] - PTY socket lost; re-attached session s-1 at offset 0
++[2026-11-13 04:41:23,942][nemo_gym.sandbox.providers.opensandbox.pty][WARNING] - PTY socket lost; re-attached session s-1 at offset 2
++[2026-11-13 04:41:23,942][nemo_gym.sandbox.providers.opensandbox.pty][WARNING] - PTY socket lost; re-attached session s-1 at offset 2
++[2026-11-13 04:41:23,943][nemo_gym.sandbox.providers.opensandbox.pty][WARNING] - PTY socket lost; re-attached session s-1 at offset 1
++[2026-11-13 04:41:23,943][nemo_gym.sandbox.providers.opensandbox.pty][WARNING] - PTY socket lost; re-attached session s-1 at offset 1
++[2026-11-13 04:41:23,943][nemo_gym.sandbox.providers.opensandbox.pty][WARNING] - PTY socket lost; re-attached session s-1 at offset 1
++[2026-11-13 04:41:23,946][nemo_gym.sandbox.providers.opensandbox.pty][WARNING] - PTY socket lost; re-attached session s-1 at offset 0
++[2026-11-13 04:41:23,972][nemo_gym.sandbox.providers.opensandbox.pty][WARNING] - PTY socket lost; re-attached session s-1 at offset 6
++[2026-11-13 04:41:28,433][nemo_gym.orchestration.jobs][WARNING] - Cannot determine the installed Gym commit: nemo-gym is not a git install and /tmp/pytest-of-root/pytest-0/test_installed_gym_commit_is_n0/site-packages/nemo_gym is not tracked in a git checkout.
++[2026-11-13 04:41:28,442][nemo_gym.orchestration.jobs][WARNING] - Cannot determine the installed Gym commit: nemo-gym is not a git install and /tmp/pytest-of-root/pytest-0/test_installed_gym_commit_igno0/.venv/site-packages/nemo_gym is not tracked in a git checkout.
++[2026-11-13 04:41:28,444][nemo_gym.orchestration.jobs][WARNING] - Cannot determine the installed Gym commit: git is not available to inspect /tmp/pytest-of-root/pytest-0/test_installed_gym_commit_is_n1.
++[2026-11-13 04:41:28,688][nemo_gym.orchestration.jobs][WARNING] - Cannot determine the installed Gym commit: nemo-gym is not a git install and /workspace/Gym/nemo_gym is not tracked in a git checkout.
++[2026-11-13 04:41:28,701][nemo_gym.orchestration.jobs][WARNING] - Cannot determine the installed Gym commit: nemo-gym is not a git install and /workspace/Gym/nemo_gym is not tracked in a git checkout.
++[2026-11-13 04:41:32,404][nemo_gym.server_utils][WARNING] - tests.unit_tests.test_ray_opt_out.LegacyServer does not declare ray_enabled; Ray remains enabled for backward compatibility. Set ray_enabled explicitly because a future release will default it to false.
++[2026-11-13 04:41:37,910][nemo_gym.sandbox.providers.registry][WARNING] - Sandbox provider entry point 'opensandbox' from 'pkg-a' is shadowed by a built-in or registered provider of the same name and will not be used.
++[2026-11-13 04:41:38,203][nemo_gym.sandbox.attribution][INFO] - Sandbox attribution metadata: {'nemo-gym.nvidia.com/run': 'run-1'}
++[2026-11-13 04:41:40,829][nemo_gym.server_utils][WARNING] - tests.unit_tests.test_server_utils.TestSimpleServer does not declare ray_enabled; Ray remains enabled for backward compatibility. Set ray_enabled explicitly because a future release will default it to false.
++[2026-11-13 04:41:40,852][nemo_gym.server_utils][WARNING] - Request validation failed; request_body_size_bytes=0 request_body_truncated=False request_body_prefix="" validation_error_count=1 validation_errors_truncated=False
++[2026-11-13 04:41:40,854][nemo_gym.server_utils][WARNING] - Request validation failed; request_body_size_bytes=28 request_body_truncated=False request_body_prefix="{\"nested\":{\"value\":\"small\"}}" validation_error_count=1 validation_errors_truncated=False
++[2026-11-13 04:41:40,856][nemo_gym.server_utils][WARNING] - Request validation failed; request_body_size_bytes=23 request_body_truncated=False request_body_prefix="not-json\nwith-control-\u0000" validation_error_count=1 validation_errors_truncated=False
++[2026-11-13 04:41:40,858][nemo_gym.server_utils][WARNING] - Request validation failed; request_body_size_bytes=37 request_body_truncated=False request_body_prefix="{\"credentials\":{\"password\":\"secret\"}}" validation_error_count=1 validation_errors_truncated=False
++[2026-11-13 04:41:40,861][nemo_gym.server_utils][WARNING] - Request validation failed; request_body_size_bytes=4094 request_body_truncated=False request_body_prefix="xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" validation_error_count=1 validation_errors_truncated=False
++[2026-11-13 04:41:40,864][nemo_gym.server_utils][WARNING] - Request validation failed; request_body_size_bytes=4095 request_body_truncated=True request_body_prefix="xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx...[truncated]" validation_error_count=1 validation_errors_truncated=False
++[2026-11-13 04:41:40,866][nemo_gym.server_utils][WARNING] - Request validation failed; request_body_size_bytes=4096 request_body_truncated=True request_body_prefix="\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000...[truncated]" validation_error_count=1 validation_errors_truncated=False
++[2026-11-13 04:41:40,869][nemo_gym.server_utils][WARNING] - Request validation failed; request_body_size_bytes=24576 request_body_truncated=True request_body_prefix="\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587...[truncated]" validation_error_count=1 validation_errors_truncated=False
++[2026-11-13 04:41:40,871][nemo_gym.server_utils][WARNING] - Request validation failed; request_body_size_bytes=4096 request_body_truncated=True request_body_prefix="\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\...[truncated]" validation_error_count=1 validation_errors_truncated=False
++[2026-11-13 04:41:40,874][nemo_gym.server_utils][WARNING] - Request validation failed; request_body_size_bytes=2097166 request_body_truncated=True request_body_prefix="{\"payload\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx...[truncated]" validation_error_count=1 validation_errors_truncated=False
++[2026-11-13 04:41:40,876][nemo_gym.server_utils][WARNING] - Request validation failed; request_body_size_bytes=2 request_body_truncated=False request_body_prefix="{}" validation_error_count=25 validation_errors_truncated=True ...[truncated]
++[2026-11-13 04:41:40,878][nemo_gym.server_utils][WARNING] - Request validation failed; validation_error_count=25 validation_errors_truncated=True ...[truncated]
++[2026-11-13 04:41:40,880][nemo_gym.server_utils][WARNING] - Request validation failed; request body unavailable; validation_error_count=25 validation_errors_truncated=True ...[truncated]
++[2026-11-13 04:41:40,882][nemo_gym.server_utils][WARNING] - Request validation failed; request_body_size_bytes=2 request_body_truncated=False request_body_prefix="{}" validation_error_count=1 validation_errors_truncated=True ...[truncated]
++[2026-11-13 04:41:40,884][nemo_gym.server_utils][WARNING] - Request validation failed; request_body_size_bytes=17 request_body_truncated=False request_body_prefix="{\"required\":null}" validation_error_count=22 validation_errors_truncated=True ...[truncated]
++[2026-11-13 04:41:40,887][nemo_gym.server_utils][WARNING] - Request validation failed; request_body_size_bytes=2 request_body_truncated=False request_body_prefix="{}" validation_error_count=1 validation_errors_truncated=True ...[truncated]
++[2026-11-13 04:41:40,889][nemo_gym.server_utils][WARNING] - Request validation failed; validation_error_count=1 validation_errors_truncated=False
++[2026-11-13 04:41:40,892][nemo_gym.server_utils][WARNING] - Request validation failed; validation_error_count=1 validation_errors_truncated=False
++[2026-11-13 04:41:40,895][nemo_gym.server_utils][WARNING] - Request validation failed; request body unavailable; validation_error_count=1 validation_errors_truncated=False
++[2026-11-13 04:41:40,899][nemo_gym.server_utils][WARNING] - Request validation failed; request_body_size_bytes=14 request_body_truncated=False request_body_prefix="{\"field\":null}" validation_error_count=1 validation_errors_truncated=False
++[2026-11-13 04:41:40,914][nemo_gym.server_utils][WARNING] - tests.unit_tests.test_server_utils.TestSimpleServer does not declare ray_enabled; Ray remains enabled for backward compatibility. Set ray_enabled explicitly because a future release will default it to false.
++[2026-11-13 04:41:40,937][nemo_gym.server_utils][WARNING] - tests.unit_tests.test_server_utils.TestSimpleServer does not declare ray_enabled; Ray remains enabled for backward compatibility. Set ray_enabled explicitly because a future release will default it to false.
++[2026-11-13 04:41:40,943][nemo_gym.server_utils][WARNING] - tests.unit_tests.test_server_utils.TestSimpleServer does not declare ray_enabled; Ray remains enabled for backward compatibility. Set ray_enabled explicitly because a future release will default it to false.
++[2026-11-13 04:41:40,947][nemo_gym.server_utils][WARNING] - tests.unit_tests.test_server_utils.TestSimpleServer does not declare ray_enabled; Ray remains enabled for backward compatibility. Set ray_enabled explicitly because a future release will default it to false.
++[2026-11-13 04:41:40,951][nemo_gym.server_utils][WARNING] - tests.unit_tests.test_server_utils.TestSimpleServer does not declare ray_enabled; Ray remains enabled for backward compatibility. Set ray_enabled explicitly because a future release will default it to false.
++[2026-11-13 04:41:40,954][nemo_gym.server_utils][WARNING] - tests.unit_tests.test_server_utils.TestSimpleServer does not declare ray_enabled; Ray remains enabled for backward compatibility. Set ray_enabled explicitly because a future release will default it to false.
++[2026-11-13 04:41:40,957][nemo_gym.server_utils][WARNING] - tests.unit_tests.test_server_utils.TestSimpleServer does not declare ray_enabled; Ray remains enabled for backward compatibility. Set ray_enabled explicitly because a future release will default it to false.
++[2026-11-13 04:41:40,965][nemo_gym.server_utils][WARNING] - tests.unit_tests.test_server_utils.TestSimpleServer does not declare ray_enabled; Ray remains enabled for backward compatibility. Set ray_enabled explicitly because a future release will default it to false.
++[2026-11-13 04:41:40,967][nemo_gym.server_utils][WARNING] - tests.unit_tests.test_server_utils.TestSimpleServer does not declare ray_enabled; Ray remains enabled for backward compatibility. Set ray_enabled explicitly because a future release will default it to false.
++[2026-11-13 04:41:40,970][nemo_gym.server_utils][WARNING] - tests.unit_tests.test_server_utils.TestSimpleServer does not declare ray_enabled; Ray remains enabled for backward compatibility. Set ray_enabled explicitly because a future release will default it to false.
++[2026-11-13 04:41:41,029][nemo_gym.orchestration.jobs][WARNING] - Cannot determine the installed Gym commit: nemo-gym is not a git install and /workspace/Gym/nemo_gym is not tracked in a git checkout.
++[2026-11-13 04:41:41,035][nemo_gym.orchestration.jobs][WARNING] - Cannot determine the installed Gym commit: nemo-gym is not a git install and /workspace/Gym/nemo_gym is not tracked in a git checkout.
++[2026-11-13 04:41:41,040][nemo_gym.orchestration.jobs][WARNING] - Cannot determine the installed Gym commit: nemo-gym is not a git install and /workspace/Gym/nemo_gym is not tracked in a git checkout.
++[2026-11-13 04:41:41,047][nemo_gym.orchestration.jobs][WARNING] - Cannot determine the installed Gym commit: nemo-gym is not a git install and /workspace/Gym/nemo_gym is not tracked in a git checkout.
++[2026-11-13 04:41:41,052][nemo_gym.orchestration.jobs][WARNING] - Cannot determine the installed Gym commit: nemo-gym is not a git install and /workspace/Gym/nemo_gym is not tracked in a git checkout.
++[2026-11-13 04:41:41,058][nemo_gym.orchestration.jobs][WARNING] - Cannot determine the installed Gym commit: nemo-gym is not a git install and /workspace/Gym/nemo_gym is not tracked in a git checkout.
++[2026-11-13 04:41:41,064][nemo_gym.orchestration.jobs][WARNING] - Cannot determine the installed Gym commit: nemo-gym is not a git install and /workspace/Gym/nemo_gym is not tracked in a git checkout.
++[2026-11-13 04:41:41,069][nemo_gym.orchestration.jobs][WARNING] - Cannot determine the installed Gym commit: nemo-gym is not a git install and /workspace/Gym/nemo_gym is not tracked in a git checkout.
++[2026-11-13 04:41:41,072][nemo_gym.orchestration.jobs][WARNING] - Cannot determine the installed Gym commit: nemo-gym is not a git install and /workspace/Gym/nemo_gym is not tracked in a git checkout.
++[2026-11-13 04:41:41,078][nemo_gym.orchestration.jobs][WARNING] - Cannot determine the installed Gym commit: nemo-gym is not a git install and /workspace/Gym/nemo_gym is not tracked in a git checkout.
++[2026-11-13 04:41:41,087][nemo_gym.orchestration.jobs][WARNING] - Cannot determine the installed Gym commit: nemo-gym is not a git install and /workspace/Gym/nemo_gym is not tracked in a git checkout.
++[2026-11-13 04:41:41,096][nemo_gym.orchestration.jobs][WARNING] - Cannot determine the installed Gym commit: nemo-gym is not a git install and /workspace/Gym/nemo_gym is not tracked in a git checkout.
++[2026-11-13 04:41:41,105][nemo_gym.orchestration.jobs][WARNING] - Cannot determine the installed Gym commit: nemo-gym is not a git install and /workspace/Gym/nemo_gym is not tracked in a git checkout.
++[2026-11-13 04:41:41,113][nemo_gym.orchestration.jobs][WARNING] - Cannot determine the installed Gym commit: nemo-gym is not a git install and /workspace/Gym/nemo_gym is not tracked in a git checkout.
++[2026-11-13 04:42:00,825][nemo_gym.token_id_capture.sink][WARNING] - Unresolved parent for model call c2 of rollout r1; poisoning the call.
++[2026-11-13 04:42:00,830][nemo_gym.token_id_capture.sink][WARNING] - Unresolved parent for model call c2 of rollout r1; poisoning the call.
++[2026-11-13 04:42:00,836][nemo_gym.token_id_capture.sink][WARNING] - Unresolved parent for model call c2 of rollout r1; poisoning the call.
++[2026-11-13 04:42:00,841][nemo_gym.token_id_capture.sink][WARNING] - Unresolved parent for model call c2 of rollout r1; poisoning the call.
++[2026-11-13 04:42:00,861][nemo_gym.token_id_capture.sink][WARNING] - Unresolved parent for model call c2 of rollout r1; poisoning the call.
++[2026-11-13 04:42:00,869][nemo_gym.token_id_capture.sink][WARNING] - Unresolved parent for model call c2 of rollout r1; poisoning the call.
++[2026-11-13 04:42:00,879][nemo_gym.token_id_capture.sink][WARNING] - Unresolved parent for model call c2 of rollout r1; poisoning the call.
++[2026-11-13 04:42:00,892][nemo_gym.token_id_capture.sink][WARNING] - Unresolved parent for model call c2 of rollout r1; poisoning the call.
++[2026-11-13 04:42:00,913][nemo_gym.token_id_capture.sink][WARNING] - Unresolved parent for model call c2 of rollout r1; poisoning the call.
++[2026-11-13 04:42:06,195][nemo_gym.token_id_capture.staging.capture][WARNING] - token staging sink rejected rollout rollout-1 call c1: store rejected row
++[2026-11-13 04:42:06,196][nemo_gym.token_id_capture.staging.capture][ERROR] - token staging failed for rollout rollout-1 call c1
++Traceback (most recent call last):
++  File "/workspace/Gym/nemo_gym/token_id_capture/staging/capture.py", line 242, in complete_call
++    result = self._sink.stage(record)
++  File "/workspace/Gym/tests/unit_tests/test_token_capture_staging_worker.py", line 64, in stage
++    raise self.error
++OSError: store unavailable
++[2026-11-13 04:42:06,197][nemo_gym.token_id_capture.staging.capture][ERROR] - token capture could not build rollout rollout-1 call c2
++Traceback (most recent call last):
++  File "/workspace/Gym/nemo_gym/token_id_capture/staging/capture.py", line 173, in complete_call
++    raise ValueError("generation prompt does not begin with the gate-authorized token prefix")
++ValueError: generation prompt does not begin with the gate-authorized token prefix
++[2026-11-13 04:42:06,205][nemo_gym.token_id_capture.staging.capture][ERROR] - token capture could not build rollout rollout-1 call c2
++Traceback (most recent call last):
++  File "/workspace/Gym/nemo_gym/token_id_capture/staging/capture.py", line 173, in complete_call
++    raise ValueError("generation prompt does not begin with the gate-authorized token prefix")
++ValueError: generation prompt does not begin with the gate-authorized token prefix
++[2026-11-13 04:42:06,206][nemo_gym.token_id_capture.staging.capture][ERROR] - token capture could not build rollout rollout-1 call c2
++Traceback (most recent call last):
++  File "/workspace/Gym/nemo_gym/token_id_capture/staging/capture.py", line 173, in complete_call
++    raise ValueError("generation prompt does not begin with the gate-authorized token prefix")
++ValueError: generation prompt does not begin with the gate-authorized token prefix
++[2026-11-13 04:42:06,210][nemo_gym.token_id_capture.staging.capture][ERROR] - token staging failed for rollout rollout-1 call c1
++Traceback (most recent call last):
++  File "/workspace/Gym/nemo_gym/token_id_capture/staging/capture.py", line 244, in complete_call
++    result = self._sink.stage(record, attachments=attachments)
++TypeError: _LegacySink.stage() got an unexpected keyword argument 'attachments'
++[2026-11-13 04:42:06,211][nemo_gym.token_id_capture.staging.capture][WARNING] - token staging sink rejected rollout rollout-1 call c1: attachments unsupported
++[2026-11-13 04:42:06,214][nemo_gym.token_id_capture.staging.capture][WARNING] - token capture failed for rollout rollout-1 call c3: engine error
++[2026-11-13 04:42:06,221][nemo_gym.token_id_capture.staging.capture][ERROR] - token extraction failed for rollout rollout-1 call c1
++Traceback (most recent call last):
++  File "/workspace/Gym/nemo_gym/token_id_capture/staging/capture.py", line 292, in complete_call_from_response
++    prompt_token_ids = self._adapter.extract_prompt_ids(response_payload)
++  File "/workspace/Gym/nemo_gym/token_id_capture/adapters/vllm.py", line 62, in extract_prompt_ids
++    raise ValueError("vLLM response carries no prompt_token_ids")
++ValueError: vLLM response carries no prompt_token_ids
++[2026-11-13 04:42:06,224][nemo_gym.token_id_capture.staging.capture][ERROR] - token extraction failed for rollout rollout-1 call c1
++Traceback (most recent call last):
++  File "/workspace/Gym/nemo_gym/token_id_capture/staging/capture.py", line 292, in complete_call_from_response
++    prompt_token_ids = self._adapter.extract_prompt_ids(response_payload)
++  File "/workspace/Gym/nemo_gym/token_id_capture/adapters/megatron.py", line 71, in extract_prompt_ids
++    return _token_ids(response_payload, PROMPT_IDS_FIELD)
++  File "/workspace/Gym/nemo_gym/token_id_capture/adapters/megatron.py", line 41, in _token_ids
++    values = _sequence(payload, name)
++  File "/workspace/Gym/nemo_gym/token_id_capture/adapters/megatron.py", line 28, in _sequence
++    raise ValueError(f"Megatron offloaded payload carries no {name}")
++ValueError: Megatron offloaded payload carries no prompt_token_ids
++[2026-11-13 04:42:06,225][nemo_gym.token_id_capture.staging.capture][ERROR] - token extraction failed for rollout rollout-1 call c1
++Traceback (most recent call last):
++  File "/workspace/Gym/nemo_gym/token_id_capture/staging/capture.py", line 293, in complete_call_from_response
++    generated_token_ids, generated_logprobs = self._adapter.extract_generation(response_payload)
++                                              ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^
++  File "/workspace/Gym/nemo_gym/token_id_capture/adapters/megatron.py", line 74, in extract_generation
++    token_ids = _token_ids(response_payload, GENERATED_IDS_FIELD)
++  File "/workspace/Gym/nemo_gym/token_id_capture/adapters/megatron.py", line 41, in _token_ids
++    values = _sequence(payload, name)
++  File "/workspace/Gym/nemo_gym/token_id_capture/adapters/megatron.py", line 28, in _sequence
++    raise ValueError(f"Megatron offloaded payload carries no {name}")
++ValueError: Megatron offloaded payload carries no generated_token_ids
++[2026-11-13 04:42:06,226][nemo_gym.token_id_capture.staging.capture][ERROR] - token extraction failed for rollout rollout-1 call c1
++Traceback (most recent call last):
++  File "/workspace/Gym/nemo_gym/token_id_capture/staging/capture.py", line 293, in complete_call_from_response
++    generated_token_ids, generated_logprobs = self._adapter.extract_generation(response_payload)
++                                              ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^
++  File "/workspace/Gym/nemo_gym/token_id_capture/adapters/megatron.py", line 75, in extract_generation
++    log_probs = _log_probs(response_payload, GENERATED_LOGPROBS_FIELD)
++  File "/workspace/Gym/nemo_gym/token_id_capture/adapters/megatron.py", line 49, in _log_probs
++    values = _sequence(payload, name)
++  File "/workspace/Gym/nemo_gym/token_id_capture/adapters/megatron.py", line 28, in _sequence
++    raise ValueError(f"Megatron offloaded payload carries no {name}")
++ValueError: Megatron offloaded payload carries no generated_log_probs
++[2026-11-13 04:42:06,233][nemo_gym.token_id_capture.staging.capture][ERROR] - token extraction failed for rollout rollout-1 call c1
++Traceback (most recent call last):
++  File "/workspace/Gym/nemo_gym/token_id_capture/staging/capture.py", line 293, in complete_call_from_response
++    generated_token_ids, generated_logprobs = self._adapter.extract_generation(response_payload)
++                                              ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^
++  File "/workspace/Gym/nemo_gym/token_id_capture/adapters/megatron.py", line 74, in extract_generation
++    token_ids = _token_ids(response_payload, GENERATED_IDS_FIELD)
++  File "/workspace/Gym/nemo_gym/token_id_capture/adapters/megatron.py", line 43, in _token_ids
++    raise ValueError(f"Megatron offloaded payload field {name} must contain only integer token ids")
++ValueError: Megatron offloaded payload field generated_token_ids must contain only integer token ids
++[2026-11-13 04:42:06,393][nemo_gym.token_id_capture.consumer][WARNING] - Could not freeze token capture for rollout t0-r0.
++Traceback (most recent call last):
++  File "/workspace/Gym/nemo_gym/token_id_capture/consumer.py", line 269, in trajectories_from_source
++    snapshot = await source.freeze(rollout_id)
++               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
++  File "/workspace/Gym/tests/unit_tests/test_trajectory_builder.py", line 387, in freeze
++    raise RuntimeError("transport unavailable")
++RuntimeError: transport unavailable
++[2026-11-13 04:42:06,410][nemo_gym.token_id_capture.consumer][WARNING] - Could not freeze token capture for rollout t0-r0.
++Traceback (most recent call last):
++  File "/workspace/Gym/nemo_gym/token_id_capture/consumer.py", line 224, in trajectories_for_rollout
++    snapshot = store.freeze_now(rollout_id)
++  File "/workspace/Gym/nemo_gym/token_id_capture/store.py", line 328, in freeze_now
++    entries = tuple(self._read_entries_unlocked(rollout_id))
++                    ~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^
++  File "/workspace/Gym/nemo_gym/token_id_capture/store.py", line 427, in _read_entries_unlocked
++    entries.append(TokenEntry.model_validate(orjson.loads(stripped)))
++                   ~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^
++  File "/opt/venv/lib/python3.13/site-packages/pydantic/main.py", line 732, in model_validate
++    return cls.__pydantic_validator__.validate_python(
++           ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^
++        obj,
++        ^^^^
++    ...<5 lines>...
++        by_name=by_name,
++        ^^^^^^^^^^^^^^^^
++    )
++    ^
++pydantic_core._pydantic_core.ValidationError: 1 validation error for TokenEntry
++  Value error, generation_token_ids and generation_log_probs must have the same length (got 2 and 1) [type=value_error, input_value={'continuation_context_di...token_item_index': None}, input_type=dict]
++    For further information visit https://errors.pydantic.dev/2.13/v/value_error
++[2026-11-13 04:42:06,448][nemo_gym.token_id_capture.consumer][WARNING] - Could not build a trajectory for rollout t0-r0 from 2 captured call(s): capture produced no safe trainable chain
++[2026-11-13 04:42:06,683][nemo_gym.token_id_capture.consumer][WARNING] - Could not build a trajectory for rollout orphan from 1 captured call(s): capture produced no safe trainable chain
+diff -ruN /opt/pristine/workspace/Gym/outputs/2026-11-13/04-42-44/.hydra/config.yaml ./outputs/2026-11-13/04-42-44/.hydra/config.yaml
+--- /opt/pristine/workspace/Gym/outputs/2026-11-13/04-42-44/.hydra/config.yaml	1970-01-01 00:00:00.000000000 +0000
++++ ./outputs/2026-11-13/04-42-44/.hydra/config.yaml	2026-11-13 04:42:44.000000000 +0000
+@@ -0,0 +1 @@
++{}
+diff -ruN /opt/pristine/workspace/Gym/outputs/2026-11-13/04-42-44/.hydra/hydra.yaml ./outputs/2026-11-13/04-42-44/.hydra/hydra.yaml
+--- /opt/pristine/workspace/Gym/outputs/2026-11-13/04-42-44/.hydra/hydra.yaml	1970-01-01 00:00:00.000000000 +0000
++++ ./outputs/2026-11-13/04-42-44/.hydra/hydra.yaml	2026-11-13 04:42:44.000000000 +0000
+@@ -0,0 +1,154 @@
++hydra:
++  run:
++    dir: outputs/${now:%Y-%m-%d}/${now:%H-%M-%S}
++  sweep:
++    dir: multirun/${now:%Y-%m-%d}/${now:%H-%M-%S}
++    subdir: ${hydra.job.num}
++  launcher:
++    _target_: hydra._internal.core_plugins.basic_launcher.BasicLauncher
++  sweeper:
++    _target_: hydra._internal.core_plugins.basic_sweeper.BasicSweeper
++    max_batch_size: null
++    params: null
++  help:
++    app_name: ${hydra.job.name}
++    header: '${hydra.help.app_name} is powered by Hydra.
++
++      '
++    footer: 'Powered by Hydra (https://hydra.cc)
++
++      Use --hydra-help to view Hydra specific help
++
++      '
++    template: '${hydra.help.header}
++
++      == Configuration groups ==
++
++      Compose your configuration from those groups (group=option)
++
++
++      $APP_CONFIG_GROUPS
++
++
++      == Config ==
++
++      Override anything in the config (foo.bar=value)
++
++
++      $CONFIG
++
++
++      ${hydra.help.footer}
++
++      '
++  hydra_help:
++    template: 'Hydra (${hydra.runtime.version})
++
++      See https://hydra.cc for more info.
++
++
++      == Flags ==
++
++      $FLAGS_HELP
++
++
++      == Configuration groups ==
++
++      Compose your configuration from those groups (For example, append hydra/job_logging=disabled
++      to command line)
++
++
++      $HYDRA_CONFIG_GROUPS
++
++
++      Use ''--cfg hydra'' to Show the Hydra config.
++
++      '
++    hydra_help: ???
++  hydra_logging:
++    version: 1
++    formatters:
++      simple:
++        format: '[%(asctime)s][HYDRA] %(message)s'
++    handlers:
++      console:
++        class: logging.StreamHandler
++        formatter: simple
++        stream: ext://sys.stdout
++    root:
++      level: INFO
++      handlers:
++      - console
++    loggers:
++      logging_example:
++        level: DEBUG
++    disable_existing_loggers: false
++  job_logging:
++    version: 1
++    formatters:
++      simple:
++        format: '[%(asctime)s][%(name)s][%(levelname)s] - %(message)s'
++    handlers:
++      console:
++        class: logging.StreamHandler
++        formatter: simple
++        stream: ext://sys.stdout
++      file:
++        class: logging.FileHandler
++        formatter: simple
++        filename: ${hydra.runtime.output_dir}/${hydra.job.name}.log
++    root:
++      level: INFO
++      handlers:
++      - console
++      - file
++    disable_existing_loggers: false
++  env: {}
++  mode: RUN
++  searchpath: []
++  callbacks: {}
++  output_subdir: .hydra
++  overrides:
++    hydra:
++    - hydra.mode=RUN
++    task: []
++  job:
++    name: global_config
++    chdir: null
++    override_dirname: ''
++    id: ???
++    num: ???
++    config_name: null
++    env_set: {}
++    env_copy: []
++    config:
++      override_dirname:
++        kv_sep: '='
++        item_sep: ','
++        exclude_keys: []
++  runtime:
++    version: 1.3.6
++    version_base: '1.3'
++    cwd: /workspace/Gym
++    config_sources:
++    - path: hydra.conf
++      schema: pkg
++      provider: hydra
++    - path: nemo_gym
++      schema: pkg
++      provider: main
++    - path: ''
++      schema: structured
++      provider: schema
++    output_dir: /workspace/Gym/outputs/2026-11-13/04-42-44
++    choices:
++      hydra/env: default
++      hydra/callbacks: null
++      hydra/job_logging: default
++      hydra/hydra_logging: default
++      hydra/hydra_help: default
++      hydra/help: default
++      hydra/sweeper: basic
++      hydra/launcher: basic
++      hydra/output: default
++  verbose: false
+diff -ruN /opt/pristine/workspace/Gym/outputs/2026-11-13/04-42-44/.hydra/overrides.yaml ./outputs/2026-11-13/04-42-44/.hydra/overrides.yaml
+--- /opt/pristine/workspace/Gym/outputs/2026-11-13/04-42-44/.hydra/overrides.yaml	1970-01-01 00:00:00.000000000 +0000
++++ ./outputs/2026-11-13/04-42-44/.hydra/overrides.yaml	2026-11-13 04:42:44.000000000 +0000
+@@ -0,0 +1 @@
++[]
+diff -ruN /opt/pristine/workspace/Gym/outputs/2026-11-13/04-42-44/global_config.log ./outputs/2026-11-13/04-42-44/global_config.log
+--- /opt/pristine/workspace/Gym/outputs/2026-11-13/04-42-44/global_config.log	1970-01-01 00:00:00.000000000 +0000
++++ ./outputs/2026-11-13/04-42-44/global_config.log	2026-11-13 04:43:47.000000000 +0000
+@@ -0,0 +1,259 @@
++[2026-11-13 04:42:44,465][nemo_gym.global_config][WARNING] - Config path `environments/reasoning_gym_claude_code/config.yaml` is deprecated; use `environments/claude_code_reasoning_gym/config.yaml`.
++[2026-11-13 04:42:44,471][nemo_gym.global_config][WARNING] - Config path `environments/reasoning_gym_hermes/config.yaml` is deprecated; use `environments/hermes_reasoning_gym/config.yaml`.
++[2026-11-13 04:42:44,476][nemo_gym.global_config][WARNING] - Config path `environments/reasoning_gym_orchestrator/config.yaml` is deprecated; use `environments/langgraph_orchestrator_reasoning_gym/config.yaml`.
++[2026-11-13 04:42:44,481][nemo_gym.global_config][WARNING] - Config path `environments/reasoning_gym_parallel_thinking/config.yaml` is deprecated; use `environments/langgraph_parallel_thinking_reasoning_gym/config.yaml`.
++[2026-11-13 04:42:44,485][nemo_gym.global_config][WARNING] - Config path `environments/reasoning_gym_reflection/config.yaml` is deprecated; use `environments/langgraph_reflection_reasoning_gym/config.yaml`.
++[2026-11-13 04:42:44,490][nemo_gym.global_config][WARNING] - Config path `environments/reasoning_gym_rewoo/config.yaml` is deprecated; use `environments/langgraph_rewoo_reasoning_gym/config.yaml`.
++[2026-11-13 04:42:44,495][nemo_gym.global_config][WARNING] - Config path `responses_api_agents/stirrup_agent/configs/stirrup_gdpval.yaml` is deprecated; use `responses_api_agents/stirrup_agent/configs/stirrup_agent.yaml`.
++[2026-11-13 04:42:44,500][nemo_gym.global_config][WARNING] - Config path `responses_api_agents/tau2/configs/tau2_agent.yaml` is deprecated; use `responses_api_agents/tau2/configs/tau2.yaml`.
++[2026-11-13 04:42:44,504][nemo_gym.global_config][WARNING] - Config path `responses_api_agents/verifiers_agent/configs/acereason-math.yaml` is deprecated; use `responses_api_agents/verifiers_agent/configs/verifiers_agent.yaml`.
++[2026-11-13 04:42:44,510][nemo_gym.global_config][WARNING] - Legacy agent names are deprecated; use `reasoning_gym_claude_code_agent` -> `claude_code_reasoning_gym_agent`.
++[2026-11-13 04:42:44,512][nemo_gym.global_config][WARNING] - Legacy agent names are deprecated; use `reasoning_gym_hermes_agent` -> `hermes_reasoning_gym_agent`.
++[2026-11-13 04:42:44,514][nemo_gym.global_config][WARNING] - Legacy agent names are deprecated; use `reasoning_gym_orchestrator_agent` -> `langgraph_orchestrator_reasoning_gym_agent`.
++[2026-11-13 04:42:44,515][nemo_gym.global_config][WARNING] - Legacy agent names are deprecated; use `reasoning_gym_parallel_thinking_agent` -> `langgraph_parallel_thinking_reasoning_gym_agent`.
++[2026-11-13 04:42:44,518][nemo_gym.global_config][WARNING] - Legacy agent names are deprecated; use `reasoning_gym_reflection_agent` -> `langgraph_reflection_reasoning_gym_agent`.
++[2026-11-13 04:42:44,519][nemo_gym.global_config][WARNING] - Legacy agent names are deprecated; use `reasoning_gym_rewoo_agent` -> `langgraph_rewoo_reasoning_gym_agent`.
++[2026-11-13 04:43:02,462][nemo_gym.sandbox.providers.local.provider][WARNING] - Local sandbox provider ignores image, ttl_s, ready_timeout_s, ports and all resource limits. Commands run unconfined on the host.
++[2026-11-13 04:43:02,469][nemo_gym.sandbox.providers.local.provider][WARNING] - Local sandbox provider ignores image and all resource limits. Commands run unconfined on the host.
++[2026-11-13 04:43:02,472][nemo_gym.sandbox.providers.local.provider][WARNING] - Local sandbox provider ignores image and all resource limits. Commands run unconfined on the host.
++[2026-11-13 04:43:04,264][aiohttp.access][INFO] - 127.0.0.1 [13/Nov/2026:04:43:04 +0000] "POST /echo HTTP/1.1" 200 209 "-" "python-httpx/0.28.1"
++[2026-11-13 04:43:04,265][aiohttp.access][INFO] - 127.0.0.1 [13/Nov/2026:04:43:04 +0000] "GET /echo HTTP/1.1" 200 209 "-" "python-httpx/0.28.1"
++[2026-11-13 04:43:04,319][aiohttp.access][INFO] - 127.0.0.1 [13/Nov/2026:04:43:04 +0000] "GET /hold HTTP/1.1" 200 209 "-" "python-httpx/0.28.1"
++[2026-11-13 04:43:04,320][aiohttp.access][INFO] - 127.0.0.1 [13/Nov/2026:04:43:04 +0000] "GET /echo HTTP/1.1" 200 209 "-" "python-httpx/0.28.1"
++[2026-11-13 04:43:04,345][aiohttp.access][INFO] - 127.0.0.1 [13/Nov/2026:04:43:04 +0000] "GET /broken HTTP/1.1" 200 158 "-" "python-httpx/0.28.1"
++[2026-11-13 04:43:04,346][aiohttp.access][INFO] - 127.0.0.1 [13/Nov/2026:04:43:04 +0000] "GET /echo HTTP/1.1" 200 209 "-" "python-httpx/0.28.1"
++[2026-11-13 04:43:04,349][aiohttp.access][INFO] - 127.0.0.1 [13/Nov/2026:04:43:04 +0000] "POST /sandboxes HTTP/1.1" 429 191 "-" "python-httpx/0.28.1"
++[2026-11-13 04:43:04,349][nemo_gym.sandbox.providers._http_transport][WARNING] - Sandbox HTTP request rate limited; method=POST host=127.0.0.1 retry=1/3 sleep_s=27.0
++[2026-11-13 04:43:04,349][aiohttp.access][INFO] - 127.0.0.1 [13/Nov/2026:04:43:04 +0000] "POST /sandboxes HTTP/1.1" 200 209 "-" "python-httpx/0.28.1"
++[2026-11-13 04:43:04,352][aiohttp.access][INFO] - 127.0.0.1 [13/Nov/2026:04:43:04 +0000] "POST /sandboxes HTTP/1.1" 429 194 "-" "python-httpx/0.28.1"
++[2026-11-13 04:43:04,352][nemo_gym.sandbox.providers._http_transport][WARNING] - Sandbox HTTP request rate limited; method=POST host=127.0.0.1 retry=1/3 sleep_s=120.0
++[2026-11-13 04:43:04,353][aiohttp.access][INFO] - 127.0.0.1 [13/Nov/2026:04:43:04 +0000] "POST /sandboxes HTTP/1.1" 200 209 "-" "python-httpx/0.28.1"
++[2026-11-13 04:43:04,356][aiohttp.access][INFO] - 127.0.0.1 [13/Nov/2026:04:43:04 +0000] "POST /sandboxes HTTP/1.1" 429 190 "-" "python-httpx/0.28.1"
++[2026-11-13 04:43:04,356][nemo_gym.sandbox.providers._http_transport][WARNING] - Sandbox HTTP request rate limited; method=POST host=127.0.0.1 retry=1/3 sleep_s=0.0
++[2026-11-13 04:43:04,357][aiohttp.access][INFO] - 127.0.0.1 [13/Nov/2026:04:43:04 +0000] "POST /sandboxes HTTP/1.1" 200 209 "-" "python-httpx/0.28.1"
++[2026-11-13 04:43:04,360][aiohttp.access][INFO] - 127.0.0.1 [13/Nov/2026:04:43:04 +0000] "POST /sandboxes HTTP/1.1" 429 218 "-" "python-httpx/0.28.1"
++[2026-11-13 04:43:04,360][nemo_gym.sandbox.providers._http_transport][WARNING] - Sandbox HTTP request rate limited; method=POST host=127.0.0.1 retry=1/3 sleep_s=27.0
++[2026-11-13 04:43:04,360][aiohttp.access][INFO] - 127.0.0.1 [13/Nov/2026:04:43:04 +0000] "POST /sandboxes HTTP/1.1" 200 209 "-" "python-httpx/0.28.1"
++[2026-11-13 04:43:04,363][aiohttp.access][INFO] - 127.0.0.1 [13/Nov/2026:04:43:04 +0000] "POST /sandboxes HTTP/1.1" 429 218 "-" "python-httpx/0.28.1"
++[2026-11-13 04:43:04,363][nemo_gym.sandbox.providers._http_transport][WARNING] - Sandbox HTTP request rate limited; method=POST host=127.0.0.1 retry=1/3 sleep_s=0.0
++[2026-11-13 04:43:04,364][aiohttp.access][INFO] - 127.0.0.1 [13/Nov/2026:04:43:04 +0000] "POST /sandboxes HTTP/1.1" 200 209 "-" "python-httpx/0.28.1"
++[2026-11-13 04:43:04,366][aiohttp.access][INFO] - 127.0.0.1 [13/Nov/2026:04:43:04 +0000] "POST /sandboxes HTTP/1.1" 429 174 "-" "python-httpx/0.28.1"
++[2026-11-13 04:43:04,367][nemo_gym.sandbox.providers._http_transport][WARNING] - Sandbox HTTP request rate limited; method=POST host=127.0.0.1 retry=1/3 sleep_s=1.0
++[2026-11-13 04:43:04,367][aiohttp.access][INFO] - 127.0.0.1 [13/Nov/2026:04:43:04 +0000] "POST /sandboxes HTTP/1.1" 200 209 "-" "python-httpx/0.28.1"
++[2026-11-13 04:43:04,370][aiohttp.access][INFO] - 127.0.0.1 [13/Nov/2026:04:43:04 +0000] "POST /sandboxes HTTP/1.1" 429 196 "-" "python-httpx/0.28.1"
++[2026-11-13 04:43:04,370][nemo_gym.sandbox.providers._http_transport][WARNING] - Sandbox HTTP request rate limited; method=POST host=127.0.0.1 retry=1/3 sleep_s=1.0
++[2026-11-13 04:43:04,370][aiohttp.access][INFO] - 127.0.0.1 [13/Nov/2026:04:43:04 +0000] "POST /sandboxes HTTP/1.1" 200 209 "-" "python-httpx/0.28.1"
++[2026-11-13 04:43:04,373][aiohttp.access][INFO] - 127.0.0.1 [13/Nov/2026:04:43:04 +0000] "POST /sandboxes HTTP/1.1" 429 189 "-" "python-httpx/0.28.1"
++[2026-11-13 04:43:04,373][nemo_gym.sandbox.providers._http_transport][WARNING] - Sandbox HTTP request rate limited; method=POST host=127.0.0.1 retry=1/3 sleep_s=1.0
++[2026-11-13 04:43:04,374][aiohttp.access][INFO] - 127.0.0.1 [13/Nov/2026:04:43:04 +0000] "POST /sandboxes HTTP/1.1" 200 209 "-" "python-httpx/0.28.1"
++[2026-11-13 04:43:04,377][aiohttp.access][INFO] - 127.0.0.1 [13/Nov/2026:04:43:04 +0000] "POST /sandboxes HTTP/1.1" 429 191 "-" "python-httpx/0.28.1"
++[2026-11-13 04:43:04,377][nemo_gym.sandbox.providers._http_transport][WARNING] - Sandbox HTTP request rate limited; method=POST host=127.0.0.1 retry=1/3 sleep_s=1.0
++[2026-11-13 04:43:04,378][aiohttp.access][INFO] - 127.0.0.1 [13/Nov/2026:04:43:04 +0000] "POST /sandboxes HTTP/1.1" 200 209 "-" "python-httpx/0.28.1"
++[2026-11-13 04:43:04,381][aiohttp.access][INFO] - 127.0.0.1 [13/Nov/2026:04:43:04 +0000] "POST /sandboxes HTTP/1.1" 429 192 "-" "python-httpx/0.28.1"
++[2026-11-13 04:43:04,381][nemo_gym.sandbox.providers._http_transport][WARNING] - Sandbox HTTP request rate limited; method=POST host=127.0.0.1 retry=1/3 sleep_s=1.0
++[2026-11-13 04:43:04,381][aiohttp.access][INFO] - 127.0.0.1 [13/Nov/2026:04:43:04 +0000] "POST /sandboxes HTTP/1.1" 200 209 "-" "python-httpx/0.28.1"
++[2026-11-13 04:43:04,384][aiohttp.access][INFO] - 127.0.0.1 [13/Nov/2026:04:43:04 +0000] "POST /sandboxes HTTP/1.1" 429 192 "-" "python-httpx/0.28.1"
++[2026-11-13 04:43:04,384][nemo_gym.sandbox.providers._http_transport][WARNING] - Sandbox HTTP request rate limited; method=POST host=127.0.0.1 retry=1/3 sleep_s=1.0
++[2026-11-13 04:43:04,385][aiohttp.access][INFO] - 127.0.0.1 [13/Nov/2026:04:43:04 +0000] "POST /sandboxes HTTP/1.1" 200 209 "-" "python-httpx/0.28.1"
++[2026-11-13 04:43:04,387][aiohttp.access][INFO] - 127.0.0.1 [13/Nov/2026:04:43:04 +0000] "POST /sandboxes HTTP/1.1" 429 174 "-" "python-httpx/0.28.1"
++[2026-11-13 04:43:04,387][nemo_gym.sandbox.providers._http_transport][WARNING] - Sandbox HTTP request rate limited; method=POST host=127.0.0.1 retry=1/3 sleep_s=1.0
++[2026-11-13 04:43:04,388][aiohttp.access][INFO] - 127.0.0.1 [13/Nov/2026:04:43:04 +0000] "POST /sandboxes HTTP/1.1" 429 174 "-" "python-httpx/0.28.1"
++[2026-11-13 04:43:04,388][nemo_gym.sandbox.providers._http_transport][WARNING] - Sandbox HTTP request rate limited; method=POST host=127.0.0.1 retry=2/3 sleep_s=2.0
++[2026-11-13 04:43:04,388][aiohttp.access][INFO] - 127.0.0.1 [13/Nov/2026:04:43:04 +0000] "POST /sandboxes HTTP/1.1" 429 174 "-" "python-httpx/0.28.1"
++[2026-11-13 04:43:04,388][nemo_gym.sandbox.providers._http_transport][WARNING] - Sandbox HTTP request rate limited; method=POST host=127.0.0.1 retry=3/3 sleep_s=4.0
++[2026-11-13 04:43:04,389][aiohttp.access][INFO] - 127.0.0.1 [13/Nov/2026:04:43:04 +0000] "POST /sandboxes HTTP/1.1" 429 174 "-" "python-httpx/0.28.1"
++[2026-11-13 04:43:04,389][aiohttp.access][INFO] - 127.0.0.1 [13/Nov/2026:04:43:04 +0000] "GET /echo HTTP/1.1" 200 209 "-" "python-httpx/0.28.1"
++[2026-11-13 04:43:04,392][aiohttp.access][INFO] - 127.0.0.1 [13/Nov/2026:04:43:04 +0000] "POST /command HTTP/1.1" 400 185 "-" "python-httpx/0.28.1"
++[2026-11-13 04:43:04,395][aiohttp.access][INFO] - 127.0.0.1 [13/Nov/2026:04:43:04 +0000] "POST /command HTTP/1.1" 401 186 "-" "python-httpx/0.28.1"
++[2026-11-13 04:43:04,397][aiohttp.access][INFO] - 127.0.0.1 [13/Nov/2026:04:43:04 +0000] "POST /command HTTP/1.1" 403 183 "-" "python-httpx/0.28.1"
++[2026-11-13 04:43:04,401][aiohttp.access][INFO] - 127.0.0.1 [13/Nov/2026:04:43:04 +0000] "POST /command HTTP/1.1" 500 195 "-" "python-httpx/0.28.1"
++[2026-11-13 04:43:04,403][aiohttp.access][INFO] - 127.0.0.1 [13/Nov/2026:04:43:04 +0000] "POST /command HTTP/1.1" 503 193 "-" "python-httpx/0.28.1"
++[2026-11-13 04:43:04,406][aiohttp.access][INFO] - 127.0.0.1 [13/Nov/2026:04:43:04 +0000] "POST /upload HTTP/1.1" 429 191 "-" "python-httpx/0.28.1"
++[2026-11-13 04:43:04,408][nemo_gym.sandbox.providers._http_transport][WARNING] - Sandbox HTTP request rate limited; method=POST host=sandbox.example retry=1/3 sleep_s=27.0
++[2026-11-13 04:43:04,555][nemo_gym.sandbox.providers.opensandbox.pty][WARNING] - PTY socket lost; re-attached session s-1 at offset 2
++[2026-11-13 04:43:04,557][nemo_gym.sandbox.providers.opensandbox.pty][WARNING] - PTY socket lost; re-attached session s-1 at offset 0
++[2026-11-13 04:43:04,557][nemo_gym.sandbox.providers.opensandbox.pty][WARNING] - PTY socket lost; re-attached session s-1 at offset 0
++[2026-11-13 04:43:04,558][nemo_gym.sandbox.providers.opensandbox.pty][WARNING] - PTY socket lost; re-attached session s-1 at offset 2
++[2026-11-13 04:43:04,558][nemo_gym.sandbox.providers.opensandbox.pty][WARNING] - PTY socket lost; re-attached session s-1 at offset 2
++[2026-11-13 04:43:04,559][nemo_gym.sandbox.providers.opensandbox.pty][WARNING] - PTY socket lost; re-attached session s-1 at offset 1
++[2026-11-13 04:43:04,559][nemo_gym.sandbox.providers.opensandbox.pty][WARNING] - PTY socket lost; re-attached session s-1 at offset 1
++[2026-11-13 04:43:04,559][nemo_gym.sandbox.providers.opensandbox.pty][WARNING] - PTY socket lost; re-attached session s-1 at offset 1
++[2026-11-13 04:43:04,562][nemo_gym.sandbox.providers.opensandbox.pty][WARNING] - PTY socket lost; re-attached session s-1 at offset 0
++[2026-11-13 04:43:04,588][nemo_gym.sandbox.providers.opensandbox.pty][WARNING] - PTY socket lost; re-attached session s-1 at offset 6
++[2026-11-13 04:43:09,033][nemo_gym.orchestration.jobs][WARNING] - Cannot determine the installed Gym commit: nemo-gym is not a git install and /tmp/pytest-of-root/pytest-1/test_installed_gym_commit_is_n0/site-packages/nemo_gym is not tracked in a git checkout.
++[2026-11-13 04:43:09,042][nemo_gym.orchestration.jobs][WARNING] - Cannot determine the installed Gym commit: nemo-gym is not a git install and /tmp/pytest-of-root/pytest-1/test_installed_gym_commit_igno0/.venv/site-packages/nemo_gym is not tracked in a git checkout.
++[2026-11-13 04:43:09,044][nemo_gym.orchestration.jobs][WARNING] - Cannot determine the installed Gym commit: git is not available to inspect /tmp/pytest-of-root/pytest-1/test_installed_gym_commit_is_n1.
++[2026-11-13 04:43:09,291][nemo_gym.orchestration.jobs][WARNING] - Cannot determine the installed Gym commit: nemo-gym is not a git install and /workspace/Gym/nemo_gym is not tracked in a git checkout.
++[2026-11-13 04:43:09,303][nemo_gym.orchestration.jobs][WARNING] - Cannot determine the installed Gym commit: nemo-gym is not a git install and /workspace/Gym/nemo_gym is not tracked in a git checkout.
++[2026-11-13 04:43:13,028][nemo_gym.server_utils][WARNING] - tests.unit_tests.test_ray_opt_out.LegacyServer does not declare ray_enabled; Ray remains enabled for backward compatibility. Set ray_enabled explicitly because a future release will default it to false.
++[2026-11-13 04:43:18,699][nemo_gym.sandbox.providers.registry][WARNING] - Sandbox provider entry point 'opensandbox' from 'pkg-a' is shadowed by a built-in or registered provider of the same name and will not be used.
++[2026-11-13 04:43:18,990][nemo_gym.sandbox.attribution][INFO] - Sandbox attribution metadata: {'nemo-gym.nvidia.com/run': 'run-1'}
++[2026-11-13 04:43:21,490][nemo_gym.server_utils][WARNING] - tests.unit_tests.test_server_utils.TestSimpleServer does not declare ray_enabled; Ray remains enabled for backward compatibility. Set ray_enabled explicitly because a future release will default it to false.
++[2026-11-13 04:43:21,510][nemo_gym.server_utils][WARNING] - Request validation failed; request_body_size_bytes=0 request_body_truncated=False request_body_prefix="" validation_error_count=1 validation_errors_truncated=False
++[2026-11-13 04:43:21,512][nemo_gym.server_utils][WARNING] - Request validation failed; request_body_size_bytes=28 request_body_truncated=False request_body_prefix="{\"nested\":{\"value\":\"small\"}}" validation_error_count=1 validation_errors_truncated=False
++[2026-11-13 04:43:21,514][nemo_gym.server_utils][WARNING] - Request validation failed; request_body_size_bytes=23 request_body_truncated=False request_body_prefix="not-json\nwith-control-\u0000" validation_error_count=1 validation_errors_truncated=False
++[2026-11-13 04:43:21,517][nemo_gym.server_utils][WARNING] - Request validation failed; request_body_size_bytes=37 request_body_truncated=False request_body_prefix="{\"credentials\":{\"password\":\"secret\"}}" validation_error_count=1 validation_errors_truncated=False
++[2026-11-13 04:43:21,519][nemo_gym.server_utils][WARNING] - Request validation failed; request_body_size_bytes=4094 request_body_truncated=False request_body_prefix="xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" validation_error_count=1 validation_errors_truncated=False
++[2026-11-13 04:43:21,522][nemo_gym.server_utils][WARNING] - Request validation failed; request_body_size_bytes=4095 request_body_truncated=True request_body_prefix="xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx...[truncated]" validation_error_count=1 validation_errors_truncated=False
++[2026-11-13 04:43:21,524][nemo_gym.server_utils][WARNING] - Request validation failed; request_body_size_bytes=4096 request_body_truncated=True request_body_prefix="\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000...[truncated]" validation_error_count=1 validation_errors_truncated=False
++[2026-11-13 04:43:21,526][nemo_gym.server_utils][WARNING] - Request validation failed; request_body_size_bytes=24576 request_body_truncated=True request_body_prefix="\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587\u4e2d\u6587...[truncated]" validation_error_count=1 validation_errors_truncated=False
++[2026-11-13 04:43:21,529][nemo_gym.server_utils][WARNING] - Request validation failed; request_body_size_bytes=4096 request_body_truncated=True request_body_prefix="\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\...[truncated]" validation_error_count=1 validation_errors_truncated=False
++[2026-11-13 04:43:21,531][nemo_gym.server_utils][WARNING] - Request validation failed; request_body_size_bytes=2097166 request_body_truncated=True request_body_prefix="{\"payload\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx...[truncated]" validation_error_count=1 validation_errors_truncated=False
++[2026-11-13 04:43:21,533][nemo_gym.server_utils][WARNING] - Request validation failed; request_body_size_bytes=2 request_body_truncated=False request_body_prefix="{}" validation_error_count=25 validation_errors_truncated=True ...[truncated]
++[2026-11-13 04:43:21,535][nemo_gym.server_utils][WARNING] - Request validation failed; validation_error_count=25 validation_errors_truncated=True ...[truncated]
++[2026-11-13 04:43:21,537][nemo_gym.server_utils][WARNING] - Request validation failed; request body unavailable; validation_error_count=25 validation_errors_truncated=True ...[truncated]
++[2026-11-13 04:43:21,539][nemo_gym.server_utils][WARNING] - Request validation failed; request_body_size_bytes=2 request_body_truncated=False request_body_prefix="{}" validation_error_count=1 validation_errors_truncated=True ...[truncated]
++[2026-11-13 04:43:21,541][nemo_gym.server_utils][WARNING] - Request validation failed; request_body_size_bytes=17 request_body_truncated=False request_body_prefix="{\"required\":null}" validation_error_count=22 validation_errors_truncated=True ...[truncated]
++[2026-11-13 04:43:21,544][nemo_gym.server_utils][WARNING] - Request validation failed; request_body_size_bytes=2 request_body_truncated=False request_body_prefix="{}" validation_error_count=1 validation_errors_truncated=True ...[truncated]
++[2026-11-13 04:43:21,546][nemo_gym.server_utils][WARNING] - Request validation failed; validation_error_count=1 validation_errors_truncated=False
++[2026-11-13 04:43:21,549][nemo_gym.server_utils][WARNING] - Request validation failed; validation_error_count=1 validation_errors_truncated=False
++[2026-11-13 04:43:21,552][nemo_gym.server_utils][WARNING] - Request validation failed; request body unavailable; validation_error_count=1 validation_errors_truncated=False
++[2026-11-13 04:43:21,556][nemo_gym.server_utils][WARNING] - Request validation failed; request_body_size_bytes=14 request_body_truncated=False request_body_prefix="{\"field\":null}" validation_error_count=1 validation_errors_truncated=False
++[2026-11-13 04:43:21,571][nemo_gym.server_utils][WARNING] - tests.unit_tests.test_server_utils.TestSimpleServer does not declare ray_enabled; Ray remains enabled for backward compatibility. Set ray_enabled explicitly because a future release will default it to false.
++[2026-11-13 04:43:21,594][nemo_gym.server_utils][WARNING] - tests.unit_tests.test_server_utils.TestSimpleServer does not declare ray_enabled; Ray remains enabled for backward compatibility. Set ray_enabled explicitly because a future release will default it to false.
++[2026-11-13 04:43:21,600][nemo_gym.server_utils][WARNING] - tests.unit_tests.test_server_utils.TestSimpleServer does not declare ray_enabled; Ray remains enabled for backward compatibility. Set ray_enabled explicitly because a future release will default it to false.
++[2026-11-13 04:43:21,604][nemo_gym.server_utils][WARNING] - tests.unit_tests.test_server_utils.TestSimpleServer does not declare ray_enabled; Ray remains enabled for backward compatibility. Set ray_enabled explicitly because a future release will default it to false.
++[2026-11-13 04:43:21,607][nemo_gym.server_utils][WARNING] - tests.unit_tests.test_server_utils.TestSimpleServer does not declare ray_enabled; Ray remains enabled for backward compatibility. Set ray_enabled explicitly because a future release will default it to false.
++[2026-11-13 04:43:21,611][nemo_gym.server_utils][WARNING] - tests.unit_tests.test_server_utils.TestSimpleServer does not declare ray_enabled; Ray remains enabled for backward compatibility. Set ray_enabled explicitly because a future release will default it to false.
++[2026-11-13 04:43:21,613][nemo_gym.server_utils][WARNING] - tests.unit_tests.test_server_utils.TestSimpleServer does not declare ray_enabled; Ray remains enabled for backward compatibility. Set ray_enabled explicitly because a future release will default it to false.
++[2026-11-13 04:43:21,621][nemo_gym.server_utils][WARNING] - tests.unit_tests.test_server_utils.TestSimpleServer does not declare ray_enabled; Ray remains enabled for backward compatibility. Set ray_enabled explicitly because a future release will default it to false.
++[2026-11-13 04:43:21,624][nemo_gym.server_utils][WARNING] - tests.unit_tests.test_server_utils.TestSimpleServer does not declare ray_enabled; Ray remains enabled for backward compatibility. Set ray_enabled explicitly because a future release will default it to false.
++[2026-11-13 04:43:21,626][nemo_gym.server_utils][WARNING] - tests.unit_tests.test_server_utils.TestSimpleServer does not declare ray_enabled; Ray remains enabled for backward compatibility. Set ray_enabled explicitly because a future release will default it to false.
++[2026-11-13 04:43:21,685][nemo_gym.orchestration.jobs][WARNING] - Cannot determine the installed Gym commit: nemo-gym is not a git install and /workspace/Gym/nemo_gym is not tracked in a git checkout.
++[2026-11-13 04:43:21,690][nemo_gym.orchestration.jobs][WARNING] - Cannot determine the installed Gym commit: nemo-gym is not a git install and /workspace/Gym/nemo_gym is not tracked in a git checkout.
++[2026-11-13 04:43:21,695][nemo_gym.orchestration.jobs][WARNING] - Cannot determine the installed Gym commit: nemo-gym is not a git install and /workspace/Gym/nemo_gym is not tracked in a git checkout.
++[2026-11-13 04:43:21,701][nemo_gym.orchestration.jobs][WARNING] - Cannot determine the installed Gym commit: nemo-gym is not a git install and /workspace/Gym/nemo_gym is not tracked in a git checkout.
++[2026-11-13 04:43:21,706][nemo_gym.orchestration.jobs][WARNING] - Cannot determine the installed Gym commit: nemo-gym is not a git install and /workspace/Gym/nemo_gym is not tracked in a git checkout.
++[2026-11-13 04:43:21,712][nemo_gym.orchestration.jobs][WARNING] - Cannot determine the installed Gym commit: nemo-gym is not a git install and /workspace/Gym/nemo_gym is not tracked in a git checkout.
++[2026-11-13 04:43:21,717][nemo_gym.orchestration.jobs][WARNING] - Cannot determine the installed Gym commit: nemo-gym is not a git install and /workspace/Gym/nemo_gym is not tracked in a git checkout.
++[2026-11-13 04:43:21,722][nemo_gym.orchestration.jobs][WARNING] - Cannot determine the installed Gym commit: nemo-gym is not a git install and /workspace/Gym/nemo_gym is not tracked in a git checkout.
++[2026-11-13 04:43:21,725][nemo_gym.orchestration.jobs][WARNING] - Cannot determine the installed Gym commit: nemo-gym is not a git install and /workspace/Gym/nemo_gym is not tracked in a git checkout.
++[2026-11-13 04:43:21,730][nemo_gym.orchestration.jobs][WARNING] - Cannot determine the installed Gym commit: nemo-gym is not a git install and /workspace/Gym/nemo_gym is not tracked in a git checkout.
++[2026-11-13 04:43:21,738][nemo_gym.orchestration.jobs][WARNING] - Cannot determine the installed Gym commit: nemo-gym is not a git install and /workspace/Gym/nemo_gym is not tracked in a git checkout.
++[2026-11-13 04:43:21,746][nemo_gym.orchestration.jobs][WARNING] - Cannot determine the installed Gym commit: nemo-gym is not a git install and /workspace/Gym/nemo_gym is not tracked in a git checkout.
++[2026-11-13 04:43:21,754][nemo_gym.orchestration.jobs][WARNING] - Cannot determine the installed Gym commit: nemo-gym is not a git install and /workspace/Gym/nemo_gym is not tracked in a git checkout.
++[2026-11-13 04:43:21,762][nemo_gym.orchestration.jobs][WARNING] - Cannot determine the installed Gym commit: nemo-gym is not a git install and /workspace/Gym/nemo_gym is not tracked in a git checkout.
++[2026-11-13 04:43:41,381][nemo_gym.token_id_capture.sink][WARNING] - Unresolved parent for model call c2 of rollout r1; poisoning the call.
++[2026-11-13 04:43:41,385][nemo_gym.token_id_capture.sink][WARNING] - Unresolved parent for model call c2 of rollout r1; poisoning the call.
++[2026-11-13 04:43:41,392][nemo_gym.token_id_capture.sink][WARNING] - Unresolved parent for model call c2 of rollout r1; poisoning the call.
++[2026-11-13 04:43:41,396][nemo_gym.token_id_capture.sink][WARNING] - Unresolved parent for model call c2 of rollout r1; poisoning the call.
++[2026-11-13 04:43:41,416][nemo_gym.token_id_capture.sink][WARNING] - Unresolved parent for model call c2 of rollout r1; poisoning the call.
++[2026-11-13 04:43:41,424][nemo_gym.token_id_capture.sink][WARNING] - Unresolved parent for model call c2 of rollout r1; poisoning the call.
++[2026-11-13 04:43:41,432][nemo_gym.token_id_capture.sink][WARNING] - Unresolved parent for model call c2 of rollout r1; poisoning the call.
++[2026-11-13 04:43:41,446][nemo_gym.token_id_capture.sink][WARNING] - Unresolved parent for model call c2 of rollout r1; poisoning the call.
++[2026-11-13 04:43:41,466][nemo_gym.token_id_capture.sink][WARNING] - Unresolved parent for model call c2 of rollout r1; poisoning the call.
++[2026-11-13 04:43:46,656][nemo_gym.token_id_capture.staging.capture][WARNING] - token staging sink rejected rollout rollout-1 call c1: store rejected row
++[2026-11-13 04:43:46,657][nemo_gym.token_id_capture.staging.capture][ERROR] - token staging failed for rollout rollout-1 call c1
++Traceback (most recent call last):
++  File "/workspace/Gym/nemo_gym/token_id_capture/staging/capture.py", line 242, in complete_call
++    result = self._sink.stage(record)
++  File "/workspace/Gym/tests/unit_tests/test_token_capture_staging_worker.py", line 64, in stage
++    raise self.error
++OSError: store unavailable
++[2026-11-13 04:43:46,659][nemo_gym.token_id_capture.staging.capture][ERROR] - token capture could not build rollout rollout-1 call c2
++Traceback (most recent call last):
++  File "/workspace/Gym/nemo_gym/token_id_capture/staging/capture.py", line 173, in complete_call
++    raise ValueError("generation prompt does not begin with the gate-authorized token prefix")
++ValueError: generation prompt does not begin with the gate-authorized token prefix
++[2026-11-13 04:43:46,666][nemo_gym.token_id_capture.staging.capture][ERROR] - token capture could not build rollout rollout-1 call c2
++Traceback (most recent call last):
++  File "/workspace/Gym/nemo_gym/token_id_capture/staging/capture.py", line 173, in complete_call
++    raise ValueError("generation prompt does not begin with the gate-authorized token prefix")
++ValueError: generation prompt does not begin with the gate-authorized token prefix
++[2026-11-13 04:43:46,667][nemo_gym.token_id_capture.staging.capture][ERROR] - token capture could not build rollout rollout-1 call c2
++Traceback (most recent call last):
++  File "/workspace/Gym/nemo_gym/token_id_capture/staging/capture.py", line 173, in complete_call
++    raise ValueError("generation prompt does not begin with the gate-authorized token prefix")
++ValueError: generation prompt does not begin with the gate-authorized token prefix
++[2026-11-13 04:43:46,671][nemo_gym.token_id_capture.staging.capture][ERROR] - token staging failed for rollout rollout-1 call c1
++Traceback (most recent call last):
++  File "/workspace/Gym/nemo_gym/token_id_capture/staging/capture.py", line 244, in complete_call
++    result = self._sink.stage(record, attachments=attachments)
++TypeError: _LegacySink.stage() got an unexpected keyword argument 'attachments'
++[2026-11-13 04:43:46,672][nemo_gym.token_id_capture.staging.capture][WARNING] - token staging sink rejected rollout rollout-1 call c1: attachments unsupported
++[2026-11-13 04:43:46,676][nemo_gym.token_id_capture.staging.capture][WARNING] - token capture failed for rollout rollout-1 call c3: engine error
++[2026-11-13 04:43:46,682][nemo_gym.token_id_capture.staging.capture][ERROR] - token extraction failed for rollout rollout-1 call c1
++Traceback (most recent call last):
++  File "/workspace/Gym/nemo_gym/token_id_capture/staging/capture.py", line 292, in complete_call_from_response
++    prompt_token_ids = self._adapter.extract_prompt_ids(response_payload)
++  File "/workspace/Gym/nemo_gym/token_id_capture/adapters/vllm.py", line 62, in extract_prompt_ids
++    raise ValueError("vLLM response carries no prompt_token_ids")
++ValueError: vLLM response carries no prompt_token_ids
++[2026-11-13 04:43:46,685][nemo_gym.token_id_capture.staging.capture][ERROR] - token extraction failed for rollout rollout-1 call c1
++Traceback (most recent call last):
++  File "/workspace/Gym/nemo_gym/token_id_capture/staging/capture.py", line 292, in complete_call_from_response
++    prompt_token_ids = self._adapter.extract_prompt_ids(response_payload)
++  File "/workspace/Gym/nemo_gym/token_id_capture/adapters/megatron.py", line 71, in extract_prompt_ids
++    return _token_ids(response_payload, PROMPT_IDS_FIELD)
++  File "/workspace/Gym/nemo_gym/token_id_capture/adapters/megatron.py", line 41, in _token_ids
++    values = _sequence(payload, name)
++  File "/workspace/Gym/nemo_gym/token_id_capture/adapters/megatron.py", line 28, in _sequence
++    raise ValueError(f"Megatron offloaded payload carries no {name}")
++ValueError: Megatron offloaded payload carries no prompt_token_ids
++[2026-11-13 04:43:46,686][nemo_gym.token_id_capture.staging.capture][ERROR] - token extraction failed for rollout rollout-1 call c1
++Traceback (most recent call last):
++  File "/workspace/Gym/nemo_gym/token_id_capture/staging/capture.py", line 293, in complete_call_from_response
++    generated_token_ids, generated_logprobs = self._adapter.extract_generation(response_payload)
++                                              ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^
++  File "/workspace/Gym/nemo_gym/token_id_capture/adapters/megatron.py", line 74, in extract_generation
++    token_ids = _token_ids(response_payload, GENERATED_IDS_FIELD)
++  File "/workspace/Gym/nemo_gym/token_id_capture/adapters/megatron.py", line 41, in _token_ids
++    values = _sequence(payload, name)
++  File "/workspace/Gym/nemo_gym/token_id_capture/adapters/megatron.py", line 28, in _sequence
++    raise ValueError(f"Megatron offloaded payload carries no {name}")
++ValueError: Megatron offloaded payload carries no generated_token_ids
++[2026-11-13 04:43:46,687][nemo_gym.token_id_capture.staging.capture][ERROR] - token extraction failed for rollout rollout-1 call c1
++Traceback (most recent call last):
++  File "/workspace/Gym/nemo_gym/token_id_capture/staging/capture.py", line 293, in complete_call_from_response
++    generated_token_ids, generated_logprobs = self._adapter.extract_generation(response_payload)
++                                              ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^
++  File "/workspace/Gym/nemo_gym/token_id_capture/adapters/megatron.py", line 75, in extract_generation
++    log_probs = _log_probs(response_payload, GENERATED_LOGPROBS_FIELD)
++  File "/workspace/Gym/nemo_gym/token_id_capture/adapters/megatron.py", line 49, in _log_probs
++    values = _sequence(payload, name)
++  File "/workspace/Gym/nemo_gym/token_id_capture/adapters/megatron.py", line 28, in _sequence
++    raise ValueError(f"Megatron offloaded payload carries no {name}")
++ValueError: Megatron offloaded payload carries no generated_log_probs
++[2026-11-13 04:43:46,694][nemo_gym.token_id_capture.staging.capture][ERROR] - token extraction failed for rollout rollout-1 call c1
++Traceback (most recent call last):
++  File "/workspace/Gym/nemo_gym/token_id_capture/staging/capture.py", line 293, in complete_call_from_response
++    generated_token_ids, generated_logprobs = self._adapter.extract_generation(response_payload)
++                                              ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^
++  File "/workspace/Gym/nemo_gym/token_id_capture/adapters/megatron.py", line 74, in extract_generation
++    token_ids = _token_ids(response_payload, GENERATED_IDS_FIELD)
++  File "/workspace/Gym/nemo_gym/token_id_capture/adapters/megatron.py", line 43, in _token_ids
++    raise ValueError(f"Megatron offloaded payload field {name} must contain only integer token ids")
++ValueError: Megatron offloaded payload field generated_token_ids must contain only integer token ids
++[2026-11-13 04:43:46,847][nemo_gym.token_id_capture.consumer][WARNING] - Could not freeze token capture for rollout t0-r0.
++Traceback (most recent call last):
++  File "/workspace/Gym/nemo_gym/token_id_capture/consumer.py", line 269, in trajectories_from_source
++    snapshot = await source.freeze(rollout_id)
++               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
++  File "/workspace/Gym/tests/unit_tests/test_trajectory_builder.py", line 387, in freeze
++    raise RuntimeError("transport unavailable")
++RuntimeError: transport unavailable
++[2026-11-13 04:43:46,863][nemo_gym.token_id_capture.consumer][WARNING] - Could not freeze token capture for rollout t0-r0.
++Traceback (most recent call last):
++  File "/workspace/Gym/nemo_gym/token_id_capture/consumer.py", line 224, in trajectories_for_rollout
++    snapshot = store.freeze_now(rollout_id)
++  File "/workspace/Gym/nemo_gym/token_id_capture/store.py", line 328, in freeze_now
++    entries = tuple(self._read_entries_unlocked(rollout_id))
++                    ~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^
++  File "/workspace/Gym/nemo_gym/token_id_capture/store.py", line 427, in _read_entries_unlocked
++    entries.append(TokenEntry.model_validate(orjson.loads(stripped)))
++                   ~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^
++  File "/opt/venv/lib/python3.13/site-packages/pydantic/main.py", line 732, in model_validate
++    return cls.__pydantic_validator__.validate_python(
++           ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^
++        obj,
++        ^^^^
++    ...<5 lines>...
++        by_name=by_name,
++        ^^^^^^^^^^^^^^^^
++    )
++    ^
++pydantic_core._pydantic_core.ValidationError: 1 validation error for TokenEntry
++  Value error, generation_token_ids and generation_log_probs must have the same length (got 2 and 1) [type=value_error, input_value={'continuation_context_di...token_item_index': None}, input_type=dict]
++    For further information visit https://errors.pydantic.dev/2.13/v/value_error
++[2026-11-13 04:43:46,898][nemo_gym.token_id_capture.consumer][WARNING] - Could not build a trajectory for rollout t0-r0 from 2 captured call(s): capture produced no safe trainable chain
++[2026-11-13 04:43:47,125][nemo_gym.token_id_capture.consumer][WARNING] - Could not build a trajectory for rollout orphan from 1 captured call(s): capture produced no safe trainable chain

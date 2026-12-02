@@ -1,0 +1,146 @@
+diff -ruN /opt/pristine/workspace/evcc/evcc.dist.yaml ./evcc.dist.yaml
+--- /opt/pristine/workspace/evcc/evcc.dist.yaml	2026-10-29 18:04:44.000000000 +0000
++++ ./evcc.dist.yaml	2026-10-30 00:43:47.000000000 +0000
+@@ -48,6 +48,8 @@
+   #    uri: solar-edge:502
+   #    # rtu: true
+   #    # readonly: true # use `deny` to raise modbus errors
++  #    # function codes the proxy does not implement may write and are only
++  #    # forwarded when not readonly, and only for modbus tcp devices
+ 
+ # meter definitions
+ # name can be freely chosen and is used as reference when assigning meters to site and loadpoints
+diff -ruN /opt/pristine/workspace/evcc/go.mod ./go.mod
+--- /opt/pristine/workspace/evcc/go.mod	2026-10-29 18:04:44.000000000 +0000
++++ ./go.mod	2026-10-30 00:42:21.000000000 +0000
+@@ -13,7 +13,7 @@
+ 	github.com/WulfgarW/sensonet v0.0.8
+ 	github.com/andig/go-powerwall v0.3.0
+ 	github.com/andig/gosunspec v0.0.0-20260705113727-6d585e133512
+-	github.com/andig/mbserver v0.0.0-20230310211055-1d29cbb5820e
++	github.com/andig/mbserver v0.0.0-20261012132218-a196e033ec39
+ 	github.com/asaskevich/EventBus v0.0.0-20200907212545-49d423059eef
+ 	github.com/basgys/goxml2json v1.1.0
+ 	github.com/benbjohnson/clock v1.3.5
+diff -ruN /opt/pristine/workspace/evcc/go.sum ./go.sum
+--- /opt/pristine/workspace/evcc/go.sum	2026-10-29 18:04:44.000000000 +0000
++++ ./go.sum	2026-10-30 00:45:42.000000000 +0000
+@@ -33,8 +33,8 @@
+ github.com/andig/go-powerwall v0.3.0/go.mod h1:Xk09mD+7RTCuuHMX5RxlqgEUeh9oZdIX0rL0qiY6l/4=
+ github.com/andig/gosunspec v0.0.0-20260705113727-6d585e133512 h1:1y8dS4GaBB9WUu/r8rInTaxdZhHG5GuwOfllzDAZXL8=
+ github.com/andig/gosunspec v0.0.0-20260705113727-6d585e133512/go.mod h1:c6P6szcR+ROkqZruOR4f6qbDKFjZX6OitPpj+yJ/r8k=
+-github.com/andig/mbserver v0.0.0-20230310211055-1d29cbb5820e h1:m/NTP3JWpR7M0ljLxiQU4fzR25jjhe1LDtxLMNcoNJQ=
+-github.com/andig/mbserver v0.0.0-20230310211055-1d29cbb5820e/go.mod h1:4VtYzTm//oUipwvO3yh0g/udTE7pYJM+U/kyAuFDsgM=
++github.com/andig/mbserver v0.0.0-20261012132218-a196e033ec39 h1:iQDM/EaY5WvFF7e314NvUhwb8D1J0N/fGzBwSGSizpw=
++github.com/andig/mbserver v0.0.0-20261012132218-a196e033ec39/go.mod h1:4VtYzTm//oUipwvO3yh0g/udTE7pYJM+U/kyAuFDsgM=
+ github.com/andig/ship-go v0.6.1-0.20260901124541-3de7acda5f88 h1:OgRi1nQkFJMauJfPg9QdU7RahhaYSb1UZRjUgv5B7Mc=
+ github.com/andig/ship-go v0.6.1-0.20260901124541-3de7acda5f88/go.mod h1:EvRFx83phCwPQrOuWw2CX5t0c6mcFVzIk6gQEz4Lijg=
+ github.com/andig/spine-go v0.7.1-0.20260831161702-3757d61432fb h1:HKar7XQiiOFlJczv4dII3LiwQ1XhMhihc59kIsdQ1e8=
+diff -ruN /opt/pristine/workspace/evcc/server/modbus/handler.go ./server/modbus/handler.go
+--- /opt/pristine/workspace/evcc/server/modbus/handler.go	2026-10-29 18:04:45.000000000 +0000
++++ ./server/modbus/handler.go	2026-10-30 00:46:32.000000000 +0000
+@@ -170,3 +170,24 @@
+ 	b, err := h.conn.Clone(req.UnitId).ReadHoldingRegisters(req.Addr, req.Quantity)
+ 	return h.exceptionToUint16AndError("read holding", b, err)
+ }
++
++// HandleRaw forwards requests with function codes the proxy does not implement
++// itself to the device. Those codes are unknown to the proxy and may write, so
++// they are only forwarded when the proxy is not read-only.
++func (h *handler) HandleRaw(req *mbserver.RawRequest) ([]byte, error) {
++	if h.readOnly != ReadOnlyFalse {
++		h.log.TRACE.Printf("deny: raw: id %d fc 0x%02x val % 0x", req.UnitId, req.FunctionCode, req.Payload)
++		return nil, mbserver.ErrIllegalFunction
++	}
++
++	h.log.TRACE.Printf("raw: id %d fc 0x%02x val % 0x", req.UnitId, req.FunctionCode, req.Payload)
++	b, err := h.conn.Clone(req.UnitId).SendRaw(req.FunctionCode, req.Payload)
++	h.logResult("raw", b, err)
++
++	// a connection that cannot carry a raw request is not the device's answer
++	if errors.Is(err, modbus.ErrNotTcp) {
++		return nil, mbserver.ErrIllegalFunction
++	}
++
++	return b, mapError(err)
++}
+diff -ruN /opt/pristine/workspace/evcc/util/modbus/connection.go ./util/modbus/connection.go
+--- /opt/pristine/workspace/evcc/util/modbus/connection.go	2026-10-29 18:04:46.000000000 +0000
++++ ./util/modbus/connection.go	2026-10-30 00:46:53.000000000 +0000
+@@ -7,9 +7,16 @@
+ 	"syscall"
+ 	"time"
+ 
++	gridx "github.com/grid-x/modbus"
+ 	"github.com/volkszaehler/mbmd/meters"
+ )
+ 
++// maxPDUPayloadLength is the maximum PDU size (253 bytes) minus the function code
++const maxPDUPayloadLength = 252
++
++// ErrNotTcp is returned by SendRaw for connections that cannot carry a raw request
++var ErrNotTcp = errors.New("raw requests require a modbus tcp connection")
++
+ // Connection is a logical modbus connection per slave ID sharing a physical connection
+ type Connection struct {
+ 	*logger
+@@ -147,3 +154,59 @@
+ 		return c.ModbusClient().ReadFIFOQueue(address)
+ 	})
+ }
++
++// SendRaw sends a single request with the given function code and data to the
++// device and returns its response data. Only tcp framing can carry such a
++// request, as any other framing needs to know the response length upfront.
++func (c *Connection) SendRaw(functionCode uint8, data []byte) ([]byte, error) {
++	if len(data) > maxPDUPayloadLength {
++		return nil, fmt.Errorf("raw request data of %d bytes exceeds the maximum pdu payload size of %d bytes",
++			len(data), maxPDUPayloadLength)
++	}
++
++	// raw access needs the tcp client handler
++	tcp, ok := c.Connection.(*meters.TCP)
++	if !ok {
++		return nil, ErrNotTcp
++	}
++
++	// write path: a request that may change the device is sent once, never retried.
++	// A device exception keeps the connection open and usable for the next request.
++	return c.WithLogger(c.logical, func() ([]byte, error) {
++		time.Sleep(c.physical.getDelay())
++
++		res, err := sendRaw(tcp.Handler, functionCode, data)
++		if err != nil && !IsException(err) {
++			c.Connection.Close()
++		}
++
++		return res, err
++	})
++}
++
++func sendRaw(handler *gridx.TCPClientHandler, functionCode uint8, data []byte) ([]byte, error) {
++	adu, err := handler.Encode(&gridx.ProtocolDataUnit{FunctionCode: functionCode, Data: data})
++	if err != nil {
++		return nil, err
++	}
++
++	resAdu, err := handler.Send(adu)
++	if err != nil {
++		return nil, err
++	}
++
++	res, err := handler.Decode(resAdu)
++	if err != nil {
++		return nil, err
++	}
++
++	// the response must answer the request, either as data or as exception
++	switch {
++	case res.FunctionCode == functionCode:
++		return res.Data, nil
++	case res.FunctionCode == functionCode|0x80 && len(res.Data) > 0:
++		return nil, &gridx.Error{FunctionCode: res.FunctionCode, ExceptionCode: res.Data[0]}
++	}
++
++	return nil, fmt.Errorf("unexpected response function code 0x%02x for request 0x%02x", res.FunctionCode, functionCode)
++}

@@ -1,0 +1,35 @@
+{
+    "task": {
+        "path": "/Users/mac/Desktop/Delivery/FinalTasks/ctrl-bps-htcondor-submit-jobs/_research/ctrl-bps-htcondor-submit-jobs/regrade-ea266b38/opus/task/ea266b38-81a4-5af5-a4dc-12594e3558dd"
+    },
+    "trial_name": "ea266b38-81a4-5af5-a4dc-12594e35__WX8ChTN",
+    "trials_dir": "/Users/mac/Desktop/Delivery/FinalTasks/ctrl-bps-htcondor-submit-jobs/_research/ctrl-bps-htcondor-submit-jobs/regrade-ea266b38/opus/trials",
+    "agent": {
+        "name": "crossrepo_harness.adapters.reasoning_openhands_sdk:ReasoningOpenHandsSDK",
+        "model_name": "anthropic/claude-opus-5",
+        "extra_allowed_hosts": [
+            "host.docker.internal"
+        ],
+        "env": {
+            "LLM_BASE_URL": "http://host.docker.internal:45765",
+            "LLM_API_KEY": "kaij****tub",
+            "LLM_DROP_PARAMS": "true"
+        }
+    },
+    "verifier": {
+        "env": {
+            "JUDGE_PROVIDER": "openai",
+            "JUDGE_MODEL": "gpt-6.1-sol",
+            "REWARDKIT_JUDGE": "openai/gpt-6.1-sol",
+            "CLAUDE_CODE_OAUTH_TOKEN": "****",
+            "OPENAI_BASE_URL": "http://host.docker.internal:41788/v1",
+            "OPENAI_API_KEY": "${OPENAI_API_KEY}"
+        }
+    },
+    "source_trial": {
+        "action": "regrade",
+        "type": "local",
+        "trial_id": "af1c0d68-d556-41a4-a6fd-eb0301b0ff99",
+        "path": "/Users/mac/Desktop/Delivery/FinalTasks/ctrl-bps-htcondor-submit-jobs/_research/ctrl-bps-htcondor-submit-jobs/regrade-ea266b38/opus/src"
+    }
+}

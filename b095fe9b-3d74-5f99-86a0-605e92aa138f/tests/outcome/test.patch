@@ -1,0 +1,228 @@
+diff --git a/tests/unit_tests/telemetry/test_fallbacks.py b/tests/unit_tests/telemetry/test_fallbacks.py
+index 2ea37fb..c4c1a87 100644
+--- a/tests/unit_tests/telemetry/test_fallbacks.py
++++ b/tests/unit_tests/telemetry/test_fallbacks.py
+@@ -33,6 +33,10 @@ EXPECTED_NAMES = frozenset(
+     {"trace_fn", "managed_span", "span_cm", "is_span_group_enabled", "safe_set_span_attributes"}
+ )
+ 
++#: Lens fallbacks Gym deliberately does not mirror. ``SpanRegistry`` is only touched by
++#: ``nemo_gym.telemetry.span_groups``, which skips registration when lens is absent.
++NOT_MIRRORED = frozenset({"SpanRegistry"})
++
+ 
+ def signature_map(module, names):
+     """Map name -> parameter list for *names* on *module*."""
+@@ -89,6 +93,7 @@ def test_shim_covers_every_lens_fallback(gym_shim_without_lens):
+     lens_names |= {
+         name for name in vars(lens_fallbacks) if not name.startswith("_") and callable(getattr(lens_fallbacks, name))
+     } - {"contextmanager"}
++    lens_names -= NOT_MIRRORED
+ 
+     assert lens_names == EXPECTED_NAMES, (
+         "nemo.lens.fallbacks changed its public surface. Update nemo_gym/telemetry/_fallbacks.py "
+diff --git a/tests/unit_tests/telemetry/test_propagation.py b/tests/unit_tests/telemetry/test_propagation.py
+index 12adfcc..1f70cc4 100644
+--- a/tests/unit_tests/telemetry/test_propagation.py
++++ b/tests/unit_tests/telemetry/test_propagation.py
+@@ -86,14 +86,12 @@ def traces(monkeypatch):
+     config = NemoLensConfig(
+         enabled=True,
+         service_name="nemo-gym-test",
+-        export_strategy="all_ranks",
+         span_groups="all",
+         # Traces only. Leaving metrics on would stand up a PeriodicExportingMetricReader
+         # pointed at the default OTLP endpoint and fill the run with connection errors.
+         metrics_enabled=False,
+-        _span_group_cls=GymSpanGroup,
+     )
+-    handle = setup_telemetry(config, rank=0, world_size=1, span_exporter=exporter, _allow_reinit=True)
++    handle = setup_telemetry(config, span_exporter=exporter, _allow_reinit=True)
+     set_enabled_span_groups(GymSpanGroup.resolve("all"))
+     monkeypatch.setattr(telemetry_setup, "_TELEMETRY_HANDLE", handle)
+     monkeypatch.setattr(telemetry_setup, "_INITIALISED", True)
+diff --git a/tests/unit_tests/telemetry/test_setup.py b/tests/unit_tests/telemetry/test_setup.py
+index 7570833..a3ef8b3 100644
+--- a/tests/unit_tests/telemetry/test_setup.py
++++ b/tests/unit_tests/telemetry/test_setup.py
+@@ -94,7 +94,7 @@ def test_init_returns_none_when_lens_is_absent(clean_otel_env):
+ def test_invalid_env_disables_rather_than_crashing_the_server(clean_otel_env):
+     """A malformed telemetry env var must not take a Gym server process down."""
+     clean_otel_env.setenv("NEMO_GYM_OTEL_ENABLED", "1")
+-    clean_otel_env.setenv("NEMO_GYM_OTEL_EXPORT_RANK", "not-an-int")
++    clean_otel_env.setenv("NEMO_GYM_OTEL_TRACES_ENABLED", "not-a-bool")
+     assert init_telemetry(server_name="x") is None
+ 
+ 
+@@ -275,6 +275,77 @@ def test_all_ranks_strategy_exports_from_every_process(clean_otel_env):
+     assert handle.is_exporting is True
+ 
+ 
++def test_each_server_reports_itself_as_a_single_rank_world(enabled_console_env, monkeypatch):
++    """nemo-lens has no notion of rank; a process that reports none cannot be filtered by it."""
++    from nemo.lens.semconv import NV_DL_RANK, NV_DL_WORLD_SIZE
++
++    captured = {}
++
++    def capture(config, **kwargs):
++        captured.update(kwargs.get("resource_attributes") or {})
++        raise RuntimeError("stop here")
++
++    monkeypatch.setattr("nemo.lens.setup_telemetry", capture)
++    init_telemetry(server_name="weather")
++
++    assert captured[NV_DL_RANK] == 0
++    assert captured[NV_DL_WORLD_SIZE] == 1
++
++
++# --------------------------------------------------------------------------- #
++# Another library already initialised nemo-lens in this process (NeMo-RL)
++# --------------------------------------------------------------------------- #
++
++
++@pytest.fixture
++def lens_initialised_elsewhere(enabled_console_env):
++    """Stand in for NeMo-RL having called `setup_telemetry` before Gym in this process."""
++    from nemo.lens import NemoLensConfig, setup_telemetry
++
++    setup_telemetry(
++        NemoLensConfig(enabled=True, exporter="console", span_groups="default", metrics_enabled=False),
++        resource_attributes={"nv.dl.rank": 0},
++        _allow_reinit=True,
++    )
++    return enabled_console_env
++
++
++def test_init_reuses_lens_initialised_by_another_library(lens_initialised_elsewhere, monkeypatch):
++    """A second `setup_telemetry` raises in nemo-lens; Gym must reuse the providers instead."""
++
++    def second_setup(*args, **kwargs):
++        raise AssertionError("Gym must not call setup_telemetry when lens is already initialised")
++
++    monkeypatch.setattr("nemo.lens.setup_telemetry", second_setup)
++
++    handle = init_telemetry(server_name="weather")
++
++    assert handle is not None
++    assert handle.is_exporting is True
++    assert get_telemetry() is handle
++
++
++def test_reused_lens_still_enables_gym_span_groups(lens_initialised_elsewhere):
++    """Gym's groups join the owner's spec, since presets union across registry namespaces."""
++    from nemo_gym.telemetry._fallbacks import is_span_group_enabled
++
++    init_telemetry(server_name="weather")
++
++    assert is_span_group_enabled("server") is True
++    assert is_span_group_enabled("http_client") is True
++
++
++def test_shutdown_leaves_providers_gym_does_not_own(lens_initialised_elsewhere, monkeypatch):
++    """Shutting down borrowed providers would end the owning library's telemetry too."""
++    handle = init_telemetry(server_name="weather")
++
++    def must_not_shutdown(*args, **kwargs):
++        raise AssertionError("Gym shut down providers it does not own")
++
++    monkeypatch.setattr(handle, "shutdown", must_not_shutdown)
++    shutdown_telemetry()
++
++
+ def test_forked_child_inherits_working_telemetry(enabled_console_env):
+     """Forked child: must not deadlock, double-init, or crash.
+ 
+diff --git a/tests/unit_tests/telemetry/test_span_groups.py b/tests/unit_tests/telemetry/test_span_groups.py
+index 4959b39..323fcf5 100644
+--- a/tests/unit_tests/telemetry/test_span_groups.py
++++ b/tests/unit_tests/telemetry/test_span_groups.py
+@@ -12,12 +12,12 @@
+ # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ # See the License for the specific language governing permissions and
+ # limitations under the License.
+-"""GymSpanGroup preset resolution and membership."""
++"""GymSpanGroup registration, preset resolution, and membership."""
+ 
+ import pytest
+ 
+ from nemo_gym.telemetry.span_groups import GymSpanGroup
+-from tests.unit_tests.telemetry.conftest import import_without_lens, requires_lens
++from tests.unit_tests.telemetry.conftest import import_without_lens, no_lens, requires_lens
+ 
+ 
+ #: These exercise the telemetry-enabled path, which needs nemo-lens. The absent-lens path
+@@ -25,7 +25,8 @@ from tests.unit_tests.telemetry.conftest import import_without_lens, requires_le
+ pytestmark = requires_lens
+ 
+ 
+-GYM_SPECIFIC = {
++GYM_GROUPS = {
++    "job",
+     "server",
+     "http_client",
+     "rollout",
+@@ -36,6 +37,25 @@ GYM_SPECIFIC = {
+ }
+ 
+ 
++def test_importing_span_groups_registers_them_with_lens():
++    """nemo-lens ships no group names, so an unregistered Gym group can never be enabled."""
++    from nemo.lens.groups import SpanRegistry
++
++    from nemo_gym.telemetry.span_groups import NAMESPACE
++
++    assert GymSpanGroup.ALL_GROUPS == GYM_GROUPS
++    assert NAMESPACE in SpanRegistry.namespaces()
++    assert GYM_GROUPS <= SpanRegistry.groups()
++
++
++def test_registration_is_idempotent():
++    """A re-import, or a test that re-registers, must not raise on the existing namespace."""
++    from nemo_gym.telemetry.span_groups import register_span_groups
++
++    register_span_groups()
++    assert GymSpanGroup.resolve("default") == {"job", "server", "http_client", "rollout"}
++
++
+ def test_gym_groups_extend_the_shared_base():
+     """Gym adds its own groups without dropping the shared ones."""
+     from nemo.lens.groups import SpanGroup
+@@ -61,7 +81,7 @@ def test_every_preset_carries_the_cross_process_spine(preset):
+ 
+ 
+ def test_default_preset_is_coarse():
+-    """`default` is the run-level view: the spine plus job/evaluate, and nothing per-request."""
++    """`default` is the run-level view: the spine plus job, and nothing per-request."""
+     resolved = GymSpanGroup.resolve("default")
+     assert resolved == {"job", "server", "http_client", "rollout"}
+     for fine_grained in ("verify", "agent", "model_call", "sandbox"):
+@@ -124,6 +144,15 @@ def test_unknown_group_error_lists_gym_groups_not_just_lens_ones():
+         assert name in message, f"the error message should offer {name!r} as a valid option"
+ 
+ 
++def test_unknown_group_is_reported_as_pending_not_enabled():
++    """nemo-lens no longer raises on an unknown name, because the library that owns it may
++    not be imported in this process. It must still enable nothing and be reported back."""
++    from nemo.lens.groups import SpanRegistry
++
++    assert GymSpanGroup.resolve("rollouts") == frozenset()  # note the plural
++    assert SpanRegistry.resolve("default,rollouts")[1] == {"rollouts"}
++
++
+ def test_empty_spec_resolves_to_nothing():
+     assert GymSpanGroup.resolve("") == frozenset()
+     assert GymSpanGroup.resolve(" , ") == frozenset()
+@@ -153,10 +182,9 @@ def test_resolving_a_preset_without_lens_fails_loudly():
+     """Without lens there is nothing to enable, so resolution must raise rather than
+     return an empty set — a silent empty result is indistinguishable from a working
+     config that happens to trace nothing."""
+-    module = import_without_lens("nemo_gym.telemetry.span_groups")
+-
+-    with pytest.raises(RuntimeError, match="requires nemo-lens"):
+-        module.GymSpanGroup.resolve("default")
++    with no_lens():
++        with pytest.raises(RuntimeError, match="requires nemo-lens"):
++            GymSpanGroup.resolve("default")
+ 
+ 
+ def test_the_stub_mirrors_the_lens_span_group_surface():

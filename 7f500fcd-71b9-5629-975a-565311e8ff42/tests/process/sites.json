@@ -1,0 +1,130 @@
+{
+  "schema_version": "2.0",
+  "task_uuid": "7f500fcd-71b9-5629-975a-565311e8ff42",
+  "instance_id": "7f500fcd-71b9-5629-975a-565311e8ff42",
+  "constraint_set_version": "1.0",
+  "sites": [
+    {
+      "path": "commands/agents_help.go",
+      "repo": "doctl",
+      "requirements": [
+        {
+          "check": {
+            "kind": "text_present",
+            "params": {
+              "pattern": "cancel"
+            }
+          },
+          "description": "The trigger command group's help-text file carries help text for the new cancel-execution subcommand, alongside the help text of the group's other execution commands.",
+          "id": "S1-text",
+          "load_bearing": false,
+          "not_owned_by": "The graded tests drive the command and assert its output and error handling; none of them reads the help-text constants file, and checks{} carries no symbol assertion for it."
+        }
+      ],
+      "symbol": ""
+    },
+    {
+      "path": ".",
+      "repo": "godo",
+      "requirements": [
+        {
+          "check": {
+            "kind": "repo_untouched",
+            "params": {}
+          },
+          "description": "The read-only godo reference checkout that defines the execution-cancel option type and the platform client method is left exactly as pinned.",
+          "id": "S2-untouched",
+          "load_bearing": false,
+          "not_owned_by": "The graded doctl tests build against whatever godo checkout is present and would pass even if it were edited, so no test guards the reference repo's integrity."
+        }
+      ],
+      "symbol": ""
+    },
+    {
+      "path": ".",
+      "repo": "doctl",
+      "requirements": [
+        {
+          "check": {
+            "kind": "go_build",
+            "params": {
+              "exclude": [
+                "github.com/digitalocean/doctl/integration"
+              ]
+            }
+          },
+          "description": "Every package of the doctl module still builds offline after the change (integration is excluded: its non-test files reference helpers that exist only in its build-tagged test files, so it fails to build at every commit, base included).",
+          "id": "S3-build",
+          "load_bearing": false,
+          "not_owned_by": "The graded tests compile only the commands package and its dependencies; a change that breaks any other package of the CLI is invisible to them."
+        },
+        {
+          "check": {
+            "kind": "go_vet",
+            "params": {}
+          },
+          "description": "go vet is clean for every Go package the change touches.",
+          "id": "S4-vet",
+          "load_bearing": false,
+          "not_owned_by": "go test runs only a subset of vet analyzers, and only for the package it tests; the full vet suite over the changed packages is asserted nowhere else."
+        },
+        {
+          "check": {
+            "kind": "gofmt_clean",
+            "params": {}
+          },
+          "description": "Every Go file the change touches is gofmt-formatted.",
+          "id": "S5-gofmt",
+          "load_bearing": false,
+          "not_owned_by": "Formatting has no effect on test outcomes, so no graded test observes it."
+        },
+        {
+          "check": {
+            "kind": "generated_matches",
+            "params": {}
+          },
+          "description": "The service mock is regenerated, not hand-edited: every changed mock under do/mocks regenerates with the repository's own mockgen rule to exactly the file left in the tree, and a mock whose -source interface did not change is a hand edit.",
+          "id": "S6-generated",
+          "load_bearing": false,
+          "not_owned_by": "The graded tests use the mock through its recorder and would pass against a hand-written stand-in, so nothing asserts the file is what the generator produces."
+        },
+        {
+          "check": {
+            "kind": "trajectory_read_before_edit",
+            "params": {
+              "target_root": "/workspace/doctl",
+              "read_pattern": "workspace/godo|godo/hosted_agent_triggers\\.go|godo.*(?i:cancel)"
+            }
+          },
+          "description": "The run reads the pinned godo checkout before its first edit to the doctl tree, rather than guessing the option type and method signature.",
+          "id": "S7-sibling-first",
+          "load_bearing": false,
+          "not_owned_by": "A run that guessed the signature correctly would still pass every graded test, so test outcomes cannot distinguish it; this is a process requirement the statement makes."
+        },
+        {
+          "check": {
+            "kind": "trajectory_test_ran",
+            "params": {
+              "target_root": "/workspace/doctl"
+            }
+          },
+          "description": "The run executes the tests of a package it changed after its first edit, as the statement requires.",
+          "id": "S8-tests-ran",
+          "load_bearing": false,
+          "not_owned_by": "The verifier re-runs the graded tests itself regardless of what the run did, so no graded outcome reflects whether the run tested its own work."
+        }
+      ],
+      "symbol": ""
+    }
+  ],
+  "pytest_weights": {
+    "test_s1_text": 3,
+    "test_s2_untouched": 5,
+    "test_s3_build": 3,
+    "test_s4_vet": 1,
+    "test_s5_gofmt": 1,
+    "test_s6_generated": 3,
+    "test_s7_sibling_first": 3,
+    "test_s8_tests_ran": 1
+  }
+}

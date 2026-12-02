@@ -1,0 +1,36 @@
+{
+  "reward_authority": "process",
+  "process": {
+    "judge": {
+      "rewardkit_reward": 39.0
+    },
+    "test_output": {
+      "status": "scored",
+      "score": 1.0,
+      "earned_weight": 14.0,
+      "total_weight": 14.0,
+      "priced_total": 6,
+      "priced_answered": 6,
+      "passed": [
+        "test_s1_untouched",
+        "test_s2_build",
+        "test_s3_vet",
+        "test_s4_gofmt",
+        "test_s5_sibling_first",
+        "test_s6_tests_ran",
+        "test_the_site_table_matches_the_rubric",
+        "test_every_site_check_is_priced_in_test_weights"
+      ],
+      "failed": [],
+      "skipped": [],
+      "errored": []
+    },
+    "build": {
+      "build_ok": 1,
+      "build_scope": "declared packages: ./variant  ./bloom",
+      "build_log_tail": "+ (cd /workspace/parquet-go && go build ./variant)\n\n+ (cd /workspace/parquet-go && go build .)\n\n+ (cd /workspace/parquet-go && go build ./bloom)\n"
+    }
+  },
+  "editable_repo": "parquet-go",
+  "sibling_repo": "parquet-format"
+}

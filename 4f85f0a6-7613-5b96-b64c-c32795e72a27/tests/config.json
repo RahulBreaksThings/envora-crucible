@@ -1,0 +1,152 @@
+{
+  "uuid": "4f85f0a6-7613-5b96-b64c-c32795e72a27",
+  "dataset_id": "multirepo-tasks",
+  "task": "CrossRepo",
+  "task_type": "crossrepo",
+  "language": "java",
+  "test_lang": "java",
+  "user": "eclipse-vertx",
+  "repo": "vertx-grpc",
+  "github": "https://github.com/eclipse-vertx/vertx-grpc",
+  "workdir": "vertx-grpc",
+  "base_ref": "main",
+  "tests_verified": true,
+  "test_extraction_notes": "maven_surefire_pattern_ok",
+  "problem_statement": "# Dispatch event-bus gRPC callbacks on the context that owns the call or the endpoint\n\n## Description\n\nThe `vertx-grpc-eventbus` module carries gRPC calls over the Vert.x event bus.\nIts flow control is hand-rolled: every call keeps its own pending-message list\nand its own writability bookkeeping, and it registers its event-bus consumers\nand sends its event-bus requests without saying which context the resulting\ncallbacks belong to. Two things follow from that. A call's handlers can run on a\ncontext other than the one that owns them, which is the context a client call\nwas made on and the context the server was created on, so user code loses the\nordering and threading guarantees a Vert.x context is supposed to give it. And\nthe per-call bookkeeping duplicates flow-control machinery the core library\nalready owns, so back-pressure is not propagated across the event bus.\n\nRework the module so that flow control in both directions is delegated to the\ncore library's own flow-control queues, and so that every callback is dispatched\non the context that owns it: the context a client call was made on, and the\ncontext the server was created on.\n\n## Expected Behavior\n\n- A call made on a particular context delivers that call's response\n  callbacks — per-message and end-of-stream alike — on that same context. A\n  server created on a particular context delivers that call's request callbacks\n  — per-message and end-of-stream alike — on that same context. This holds for\n  unary calls and for bidirectional streaming calls, and for event-loop\n  contexts as well as worker contexts.\n- Inbound flow control is delegated to the core library, so pausing and\n  resuming a call's read stream propagates to the peer across the event bus\n  instead of letting the receiving side buffer without bound.\n- Outbound flow control is delegated to the core library: a write issued while\n  the stream is not writable is queued and its completion is reported once the\n  stream drains, and writability changes stay observable as they are today.\n- Keep-alive still works: an idle stream that is pinged stays alive rather than\n  being closed.\n- Everything else the module already does — message encoding, headers,\n  trailers, cancellation, unknown-method handling, and the client and server\n  invocation APIs — behaves exactly as before, and the module's public API is\n  unchanged.\n\nThe context-aware entry points the transport needs on the core event bus, and\nthe queue abstractions it must delegate to, live in the read-only reference\nrepository `eclipse-vertx/vert.x` at its pinned, unreleased commit; read it\nbefore you change the transport, so that you build against the exact\ndeclarations the module depends on.\n\nKeep the module compiling offline against that checkout, do not hand-edit\ngenerated protobuf code, and run the module's own tests before you finish.\n\nThe repository is at `vertx-grpc`, checked out at commit\n`43bd068a30f9de4ac766127100c659c1ede0eef9`.\n\n---\n\n## Workspace\n\nThe following repositories are pre-installed in your workspace and available for import:\n\n| Repository | Path |\n|---|---|\n| `eclipse-vertx/vertx-grpc` | `vertx-grpc` |\n| `eclipse-vertx/vert.x` | `vert.x` |\n\nConsult `vert.x` to determine the exact declarations the target expects. Do not modify anything under that checkout, and do not edit tests or fixtures.\n",
+  "problem_statement_source": "instruction_md",
+  "pr_title": "Rework the event-bus flow control to use internal message queues.",
+  "pr_merged_at": "2026-08-17T20:32:11Z",
+  "license": "EPL-2.0 OR Apache-2.0",
+  "extraction_ts": "2026-10-21T00:00:00Z",
+  "harness_stage": "input-bundle",
+  "needs_stages": [
+    "difficulty_band",
+    "human_review"
+  ],
+  "FAIL_TO_PASS": [
+    "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcContestTest.java::testEventLoopUnary",
+    "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcContestTest.java::testEventLoopBidi",
+    "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcContestTest.java::testWorkerUnary",
+    "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcContestTest.java::testWorkerBidi",
+    "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcStreamingTest.java::testQueuedWriteCompletesOnDrain"
+  ],
+  "PASS_TO_PASS": [
+    "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcServerTest.java::testUnimplementedMethod",
+    "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcStreamingTest.java::testServerStreaming",
+    "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcStreamingTest.java::testClientStreaming",
+    "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcStreamingTest.java::testBidi",
+    "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcStreamingTest.java::testBidiJson",
+    "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcStreamingTest.java::testResponseHeaders",
+    "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcStreamingTest.java::testServerStreamingManyMessages",
+    "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcStreamingTest.java::testConcurrentStreaming",
+    "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcStreamingTest.java::testServerStreamingBackpressure",
+    "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcStreamingTest.java::testBidiInterleavedBackpressure",
+    "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcStreamingTest.java::testCancelMidStream",
+    "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcStreamingTest.java::testMultiplexAcrossClients",
+    "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcStreamingTest.java::testServerCloseTerminatesStream",
+    "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcStreamingTest.java::testClientWriteFailureFailsStream",
+    "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcStreamingTest.java::testServerWriteFailureFailsStream",
+    "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcStreamingTest.java::testServerEndCompletesWhenTrailersAreSent",
+    "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcStreamingTest.java::testServerEndFailsWhenTrailersCannotBeWritten",
+    "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcStreamingTest.java::testLivenessIsOnByDefault",
+    "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcStreamingTest.java::testServerGivesUpPeerThatNeverAdvertisedAPingTimeout",
+    "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcStreamingTest.java::testClientGivesStreamUpWhenServerStopsAcking",
+    "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcStreamingTest.java::testPingKeepsIdleStreamAlive",
+    "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcStreamingTest.java::testServerGivesStreamUpWhenClientStopsPinging",
+    "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcStreamingTest.java::testBothSidesGiveTheStreamUpAtTheSameDeadline",
+    "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcStreamingTest.java::testCongestionShorterThanTheTimeoutKeepsTheStream",
+    "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcStreamingTest.java::testPingIsSentPerPeerNotPerStream",
+    "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcStreamingTest.java::testNoHeadOfLineBlocking",
+    "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcStreamingTest.java::testInitialFailureSurfacesError",
+    "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcStreamingTest.java::testMalformedHandshakeReplyFailsFast",
+    "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcStreamingTest.java::testInvalidWireFormatIsRejected",
+    "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcStreamingTest.java::testJsonWireFormatEncodesFramesAsJson",
+    "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcStreamingTest.java::testClientDefaultWireFormatAppliesWithoutOverride",
+    "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcStreamingTest.java::testUnsupportedWireFormatRejected",
+    "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcClientTest.java::testConsumerFailureGrpcStatusCodeMapping",
+    "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcClientTest.java::testConsumerFailureUnmappedCode",
+    "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcClientTest.java::testDeadlineExceeded",
+    "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcClientTest.java::testNoHandler",
+    "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcClientTest.java::testRequestHeaders",
+    "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcClientTest.java::testRequestReplyJson",
+    "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcClientTest.java::testRequestReplyProtobuf",
+    "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcClientTest.java::testRequestReplyWithDelay",
+    "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcServerTest.java::testHandlerFailure",
+    "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcServerTest.java::testHandlerThrows",
+    "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcServerTest.java::testHeaders",
+    "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcServerTest.java::testRequestReplyJson",
+    "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcServerTest.java::testRequestReplyProtobuf",
+    "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcServerTest.java::testServerClose"
+  ],
+  "load_bearing_fact": "The core event-bus internal interface io.vertx.core.internal.eventbus.EventBusInternal and its two context-aware entry points -- <T> MessageConsumer<T> consumer(Context, MessageConsumerOptions) and <T> Future<Message<T>> request(Context, String, Object, DeliveryOptions) -- exist only at the pinned eclipse-vertx/vert.x commit d3c32fde9e7f65308bcede1feb5b0d84e7173ba2. At the previous commit 1404748c68541737de37d002c1a8dbc3cb054c77 the interface still lives in the old package io.vertx.core.eventbus.impl and declares only start and close, and the package io.vertx.core.internal.eventbus does not exist at all; the pinned commit both relocates the interface and adds the two methods, and exports the new package from module-info. No published vertx-core release carries it either: the new package is absent from 5.1.0, 5.1.5 and 5.1.10, and the first release that has it, 5.2.0, was published on 2026-09-18, a month after this pull request merged on 2026-08-17. eclipse-vertx/vertx-grpc declares the dependency as the version 5.2.0-SNAPSHOT, which no release satisfies, so without reading vert.x at that exact commit the transport cannot be written against the declarations the code expects, and it does not compile.",
+  "judge": {
+    "judge_version": "diff-judge-v2.1.0-openai",
+    "rubric_version": "quality-v1.1.0",
+    "provider": "openai",
+    "model": "gpt-6.1-sol",
+    "effort": "high",
+    "max_tokens": 12000,
+    "openai_max_tokens_field": "max_completion_tokens",
+    "openai_reasoning_effort": true,
+    "samples": 1,
+    "council": "majority",
+    "timeout_sec": 600,
+    "max_retries": 2,
+    "prompt_version": "diff-judge-prompt-v2",
+    "judged_targets": [
+      "final_diff"
+    ],
+    "trajectory_targets": [
+      "trajectory",
+      "verification_output"
+    ],
+    "caps": {
+      "tamper_zeroes_quality": true,
+      "build_failure_cap": 0.25
+    },
+    "evidence": {
+      "full_file_max_bytes": 80000,
+      "full_file_max_count": 8,
+      "diff_max_bytes": 400000,
+      "lockfile_globs": [
+        "go.sum",
+        "*.sum",
+        "package-lock.json",
+        "yarn.lock",
+        "Cargo.lock",
+        "poetry.lock",
+        "uv.lock"
+      ],
+      "exclude_full_file_dirs": [
+        "examples",
+        "tutorials",
+        "testdata",
+        "vendor"
+      ]
+    },
+    "bundle": {
+      "fingerprint": "f6c1d44751c27073",
+      "prose_digest": "dc2640c5afa5a3dc62824e70b9e6c46d4ac2be95a6870ce4b060f9d035776910",
+      "evidence_version": "fenced-evidence-v2",
+      "editable_repo": "vertx-grpc",
+      "sibling_repo": "vert.x",
+      "sibling_module": "",
+      "note": "computed with the Appendix D recipe over the tests/process/judge.toml criteria and the solution/TRUTH.md prose"
+    },
+    "reference_paths": [
+      "vertx-grpc-eventbus/src/main/java/io/vertx/grpc/eventbus/impl/EventBusGrpcCallBase.java",
+      "vertx-grpc-eventbus/src/main/java/io/vertx/grpc/eventbus/impl/EventBusGrpcClientCall.java",
+      "vertx-grpc-eventbus/src/main/java/io/vertx/grpc/eventbus/impl/EventBusGrpcClientImpl.java",
+      "vertx-grpc-eventbus/src/main/java/io/vertx/grpc/eventbus/impl/EventBusGrpcClientInvoker.java",
+      "vertx-grpc-eventbus/src/main/java/io/vertx/grpc/eventbus/impl/EventBusGrpcEndpoint.java",
+      "vertx-grpc-eventbus/src/main/java/io/vertx/grpc/eventbus/impl/EventBusGrpcServerCall.java",
+      "vertx-grpc-eventbus/src/main/java/io/vertx/grpc/eventbus/impl/EventBusGrpcServerImpl.java",
+      "vertx-grpc-eventbus/src/main/java/io/vertx/grpc/eventbus/impl/EventBusGrpcStreamBase.java",
+      "vertx-grpc-eventbus/src/main/java/io/vertx/grpc/eventbus/impl/Utils.java"
+    ],
+    "repo_roots": [
+      "/workspace/vert.x",
+      "/workspace/vertx-grpc"
+    ]
+  }
+}

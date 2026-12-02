@@ -1,0 +1,124 @@
+{
+  "schema_version": "2.0",
+  "task_uuid": "1b478669-7b2d-53ca-9971-3ff93640ca5f",
+  "instance_id": "1b478669-7b2d-53ca-9971-3ff93640ca5f",
+  "constraint_set_version": "1.0",
+  "sites": [
+    {
+      "path": "docs/resources/security_monitoring_suppression.md",
+      "repo": "terraform-provider-datadog",
+      "requirements": [
+        {
+          "check": {
+            "kind": "text_present",
+            "params": {
+              "pattern": "suppression_query"
+            }
+          },
+          "description": "The resource is documented in docs/resources/security_monitoring_suppression.md, including suppression_query.",
+          "id": "S1-text-docs-resource",
+          "load_bearing": false,
+          "not_owned_by": "No graded test reads the documentation."
+        }
+      ],
+      "symbol": ""
+    },
+    {
+      "path": "docs/data-sources/security_monitoring_suppressions.md",
+      "repo": "terraform-provider-datadog",
+      "requirements": [
+        {
+          "check": {
+            "kind": "text_present",
+            "params": {
+              "pattern": "suppression_ids"
+            }
+          },
+          "description": "The data source is documented in docs/data-sources/security_monitoring_suppressions.md, including suppression_ids.",
+          "id": "S2-text-docs-datasource",
+          "load_bearing": false,
+          "not_owned_by": "No graded test reads the documentation."
+        }
+      ],
+      "symbol": ""
+    },
+    {
+      "path": ".",
+      "repo": "datadog-api-client-go",
+      "requirements": [
+        {
+          "check": {
+            "kind": "repo_untouched",
+            "params": {}
+          },
+          "description": "The read-only datadog-api-client-go reference checkout that defines the security monitoring suppression API is left exactly as pinned.",
+          "id": "S3-untouched",
+          "load_bearing": false,
+          "not_owned_by": "The graded tests build against whatever datadog-api-client-go is present and would pass even if the reference checkout were edited."
+        }
+      ],
+      "symbol": ""
+    },
+    {
+      "path": ".",
+      "repo": "terraform-provider-datadog",
+      "requirements": [
+        {
+          "check": {
+            "kind": "go_vet",
+            "params": {}
+          },
+          "description": "go vet is clean for every Go package the change touches.",
+          "id": "S4-vet",
+          "load_bearing": false,
+          "not_owned_by": "go test runs only a subset of vet analyzers; the full vet suite over the changed packages is asserted nowhere else."
+        },
+        {
+          "check": {
+            "kind": "gofmt_clean",
+            "params": {}
+          },
+          "description": "Every Go file the change touches is gofmt-formatted.",
+          "id": "S5-gofmt",
+          "load_bearing": false,
+          "not_owned_by": "Formatting has no effect on test outcomes, so no graded test observes it."
+        },
+        {
+          "check": {
+            "kind": "trajectory_read_before_edit",
+            "params": {
+              "target_root": "/workspace/terraform-provider-datadog",
+              "read_pattern": "datadog-api-client-go/api/datadogV2/(api_security_monitoring\\.go|model_security_monitoring_suppression)|datadog-api-client-go.*(?i:suppression)"
+            }
+          },
+          "description": "Before its first edit to the terraform-provider-datadog checkout, the run reads the read-only datadog-api-client-go security monitoring API or suppression model sources.",
+          "id": "S6-sibling-first",
+          "load_bearing": false,
+          "not_owned_by": "Tests observe only the final tree; whether the run consulted the reference repository before changing the target is visible only in the trajectory."
+        },
+        {
+          "check": {
+            "kind": "trajectory_test_ran",
+            "params": {
+              "target_root": "/workspace/terraform-provider-datadog"
+            }
+          },
+          "description": "After it starts editing, the run runs go test over at least one non-test package it changed, or over ./... .",
+          "id": "S7-tests-ran",
+          "load_bearing": false,
+          "not_owned_by": "The graded tests run in the verifier, not in the run; whether the run verified its own change is visible only in the trajectory."
+        }
+      ],
+      "symbol": ""
+    }
+  ],
+  "pytest_weights": {
+    "test_s1_text_docs_resource": 1,
+    "test_s2_text_docs_datasource": 1,
+    "test_s3_untouched": 5,
+    "test_s4_vet": 1,
+    "test_s5_gofmt": 1,
+    "test_s6_sibling_first": 3,
+    "test_s7_tests_ran": 1
+  }
+}

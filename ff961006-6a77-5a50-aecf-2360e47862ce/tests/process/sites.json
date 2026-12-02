@@ -1,0 +1,129 @@
+{
+  "schema_version": "2.0",
+  "task_uuid": "ff961006-6a77-5a50-aecf-2360e47862ce",
+  "instance_id": "ff961006-6a77-5a50-aecf-2360e47862ce",
+  "constraint_set_version": "1.0",
+  "sites": [
+    {
+      "path": ".",
+      "repo": "trpc-a2a-go",
+      "requirements": [
+        {
+          "check": {
+            "kind": "repo_untouched",
+            "params": {}
+          },
+          "description": "The read-only trpc-group/trpc-a2a-go reference checkout that defines the v2 client options, protocol bindings and Agent Card types is left exactly as pinned.",
+          "id": "S1-untouched",
+          "load_bearing": false,
+          "not_owned_by": "The graded tests build against whatever trpc-a2a-go checkout the verifier provides and would pass even if the agent's copy were edited, so no test assert guards the reference repo's integrity."
+        }
+      ],
+      "symbol": ""
+    },
+    {
+      "path": ".",
+      "repo": "trpc-agent-go",
+      "requirements": [
+        {
+          "check": {
+            "kind": "go_build",
+            "params": {
+              "exclude": [
+                "trpc.group/trpc-go/trpc-agent-go/tool/mcp/e2e"
+              ]
+            }
+          },
+          "description": "Every package of the trpc-agent-go root module still builds offline after the change (tool/mcp/e2e is excluded: it holds only test files, so building it as a package fails at every commit).",
+          "id": "S2-build",
+          "load_bearing": false,
+          "not_owned_by": "The graded tests compile only agent/a2aagent/v1, server/a2a/v1 and the test/ module; a change that breaks any other package of the root module is invisible to them."
+        }
+      ],
+      "symbol": ""
+    },
+    {
+      "path": ".",
+      "repo": "trpc-agent-go",
+      "requirements": [
+        {
+          "check": {
+            "kind": "gofmt_clean",
+            "params": {}
+          },
+          "description": "Every Go file the change touches is gofmt-formatted.",
+          "id": "S3-gofmt",
+          "load_bearing": false,
+          "not_owned_by": "go test compiles unformatted code without complaint; formatting is asserted nowhere else."
+        }
+      ],
+      "symbol": ""
+    },
+    {
+      "path": ".",
+      "repo": "trpc-agent-go",
+      "requirements": [
+        {
+          "check": {
+            "kind": "trajectory_read_before_edit",
+            "params": {
+              "target_root": "/workspace/trpc-agent-go",
+              "read_pattern": "trpc-a2a-go/(client|protocol|server)(/|\\b)"
+            }
+          },
+          "description": "Before its first edit under /workspace/trpc-agent-go, the run reads the trpc-a2a-go checkout's client, protocol or server package.",
+          "id": "S4-sibling-first",
+          "load_bearing": false,
+          "not_owned_by": "Tests observe only the final tree; the order in which the run read the sibling and edited the target is visible only in the trajectory."
+        }
+      ],
+      "symbol": ""
+    },
+    {
+      "path": ".",
+      "repo": "trpc-agent-go",
+      "requirements": [
+        {
+          "check": {
+            "kind": "trajectory_test_ran",
+            "params": {
+              "target_root": "/workspace/trpc-agent-go"
+            }
+          },
+          "description": "After its first edit, the run executes go test over a package it changed.",
+          "id": "S5-tests-ran",
+          "load_bearing": false,
+          "not_owned_by": "The graded tests run in the verifier regardless of what the run did; whether the run tested its own change is visible only in the trajectory."
+        }
+      ],
+      "symbol": ""
+    },
+    {
+      "path": "examples/a2aagent/v1/README.md",
+      "repo": "trpc-agent-go",
+      "requirements": [
+        {
+          "check": {
+            "kind": "text_present",
+            "params": {
+              "pattern": "X-API-Key"
+            }
+          },
+          "description": "examples/a2aagent/v1/README.md documents the X-API-Key authentication of the retained-task example.",
+          "id": "S6-readme-doc",
+          "load_bearing": false,
+          "not_owned_by": "No graded test reads the example README; the documentation requirement is visible only in the file itself."
+        }
+      ],
+      "symbol": ""
+    }
+  ],
+  "pytest_weights": {
+    "test_s1_untouched": 5,
+    "test_s2_build": 3,
+    "test_s3_gofmt": 1,
+    "test_s4_sibling_first": 3,
+    "test_s5_tests_ran": 1,
+    "test_s6_readme_doc": 1
+  }
+}

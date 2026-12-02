@@ -1,0 +1,37 @@
+{
+  "reward_authority": "process",
+  "process": {
+    "judge": {
+      "rewardkit_reward": 40.0
+    },
+    "test_output": {
+      "status": "scored",
+      "score": 1.0,
+      "earned_weight": 13.0,
+      "total_weight": 13.0,
+      "priced_total": 7,
+      "priced_answered": 7,
+      "passed": [
+        "test_s1_text_docs_resource",
+        "test_s2_text_docs_datasource",
+        "test_s3_untouched",
+        "test_s4_vet",
+        "test_s5_gofmt",
+        "test_s6_sibling_first",
+        "test_s7_tests_ran",
+        "test_the_site_table_matches_the_rubric",
+        "test_every_site_check_is_priced_in_test_weights"
+      ],
+      "failed": [],
+      "skipped": [],
+      "errored": []
+    },
+    "build": {
+      "build_ok": 1,
+      "build_scope": "declared packages: ./datadog/tests",
+      "build_log_tail": "= (cd /workspace/terraform-provider-datadog && go build ./datadog/tests) skipped: no non-test Go files"
+    }
+  },
+  "editable_repo": "terraform-provider-datadog",
+  "sibling_repo": "datadog-api-client-go"
+}

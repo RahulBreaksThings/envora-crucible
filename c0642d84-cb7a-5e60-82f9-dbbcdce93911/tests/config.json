@@ -1,0 +1,127 @@
+{
+  "uuid": "c0642d84-cb7a-5e60-82f9-dbbcdce93911",
+  "dataset_id": "multirepo-tasks",
+  "task": "CrossRepo",
+  "task_type": "crossrepo",
+  "language": "go",
+  "test_lang": "go",
+  "user": "dolthub",
+  "repo": "doltgresql",
+  "github": "https://github.com/dolthub/doltgresql",
+  "workdir": "doltgresql",
+  "base_ref": "main",
+  "tests_verified": true,
+  "test_extraction_notes": "go_pattern_ok",
+  "problem_statement": "# Improved window function support\n\n## Description\n\nDoltgres relies on go-mysql-server's implementations for several window functions, so\ntheir behaviour and their return types follow MySQL instead of PostgreSQL. Implement those\nwindow functions in the Doltgres layer instead of relying on the implementations in\ngo-mysql-server, so that Doltgres cleanly matches PostgreSQL's behaviour and exact return\ntypes. An `avg` result has no trailing fractional zeros (for example `15`, not\n`15.0000000000000000`). This also enables more of the engine tests for window functions.\n\nThe change builds on two go-mysql-server changes that the read-only `go-mysql-server`\ncheckout in the workspace already contains. In the first, go-mysql-server's `Sum` and `Avg`\nnow report `float64` as their type, and its planner gains a window-function override hook\nfor other SQL dialects. The second makes a named window reference (`OVER w` together with a\n`WINDOW w AS (...)` clause) honour the referenced window's definition.\n\nKeep every Go file you change `gofmt`-formatted, the whole module building and `go vet`\nclean for the packages you change, and run `go test` on each package you change before you\nfinish.\n\nThe repository is at `doltgresql`, checked out at commit\n`7886f0f87010c73da7115fcf9dc275ca25ff1cf7`.\n\n---\n\n## Workspace\n\nThe following repositories are pre-installed in your workspace and available for import:\n\n| Repository | Path |\n|---|---|\n| `dolthub/doltgresql` | `doltgresql` |\n| `dolthub/go-mysql-server` | `go-mysql-server` |\n\nConsult `go-mysql-server` to determine the exact definitions the target expects. Do not modify anything under that checkout, and do not add or edit tests or fixtures, even where your change makes an existing test fail or stop running; verify your change with the existing tests.\n",
+  "problem_statement_source": "instruction_md",
+  "pr_title": "Improved window function support (dolthub/doltgresql#2913)",
+  "pr_merged_at": "2026-07-15T17:20:02Z",
+  "license": "Apache-2.0",
+  "extraction_ts": "2026-10-29T00:00:00Z",
+  "harness_stage": "input-bundle",
+  "needs_stages": [
+    "difficulty_band",
+    "human_review"
+  ],
+  "FAIL_TO_PASS": [
+    "testing/go/window_test.go::TestWindowFunctions",
+    "testing/go/smoke_test.go::TestSmokeTests",
+    "testing/go/values_statement_test.go::TestValuesStatement",
+    "testing/go/enginetest/doltgres_engine_test.go::TestWindowFunctions"
+  ],
+  "PASS_TO_PASS": [
+    "testing/go/smoke_test.go::TestEmptyQuery",
+    "testing/go/enginetest/doltgres_engine_test.go::TestWindowRowFrames",
+    "testing/go/enginetest/doltgres_engine_test.go::TestScripts",
+    "testing/go/enginetest/doltgres_engine_test.go::TestQueryErrors",
+    "testing/go/enginetest/doltgres_engine_test.go::TestAmbiguousColumnResolution",
+    "testing/go/enginetest/doltgres_engine_test.go::TestInsertDuplicateKeyKeyless",
+    "testing/go/enginetest/doltgres_engine_test.go::TestReplaceInto",
+    "testing/go/enginetest/doltgres_engine_test.go::TestReplaceIntoErrors",
+    "testing/go/enginetest/doltgres_engine_test.go::TestDeleteFromErrors",
+    "testing/go/enginetest/doltgres_engine_test.go::TestPkOrdinalsDML",
+    "testing/go/enginetest/doltgres_engine_test.go::TestIndexedExpressions",
+    "testing/go/enginetest/doltgres_engine_test.go::TestNaturalJoin",
+    "testing/go/enginetest/doltgres_engine_test.go::TestNaturalJoinEqual",
+    "testing/go/enginetest/doltgres_engine_test.go::TestNaturalJoinDisjoint",
+    "testing/go/enginetest/doltgres_engine_test.go::TestInnerNestedInNaturalJoins",
+    "testing/go/enginetest/doltgres_engine_test.go::TestKeylessDoltMergeCVsAndConflicts",
+    "testing/go/enginetest/doltgres_engine_test.go::TestNullRanges",
+    "testing/go/enginetest/doltgres_engine_test.go::TestJoinStats",
+    "testing/go/enginetest/doltgres_engine_test.go::TestStatisticIndexes",
+    "testing/go/enginetest/doltgres_engine_test.go::TestDoltStorageFormat",
+    "testing/go/enginetest/doltgres_engine_test.go::TestJsonAdaptiveEncoding"
+  ],
+  "load_bearing_fact": "The fix consumes one unreleased engine API: the window-function override hook of dolthub/go-mysql-server's planbuilder, the package variable planbuilder.IsWindowFunc (sql/planbuilder/aggregates.go:585-586) together with planbuilder.IsMySQLWindowFuncName, which Doltgres sets in server/analyzer/init.go so that its own window functions (row_number, rank, dense_rank and the PostgreSQL-typed sum/avg) are routed into the window-building path. Both first appear in go-mysql-server commit e06e93647 (2026-07-13, dolthub/go-mysql-server#3614 'Report Sum/Avg's true float64 type; add window-func override hook'), contained in the pinned commit b405ea03e3b0e4c6896dd96ad0a5f8f36d29e44e (the go-mysql-server version doltgresql main selected when #2913 merged) and absent at the base's pin b8ef331dca43 (v0.20.1-0.20260709233935-b8ef331dca43). go-mysql-server's newest tag is v0.20.0 (2025-05-13); doltgresql names go-mysql-server by pseudo-version.",
+  "judge": {
+    "judge_version": "diff-judge-v2.1.0-openai",
+    "rubric_version": "quality-v1.1.0",
+    "provider": "openai",
+    "model": "gpt-6.1-sol",
+    "effort": "high",
+    "max_tokens": 12000,
+    "openai_max_tokens_field": "max_completion_tokens",
+    "openai_reasoning_effort": true,
+    "samples": 1,
+    "council": "majority",
+    "timeout_sec": 600,
+    "max_retries": 2,
+    "prompt_version": "diff-judge-prompt-v2",
+    "judged_targets": [
+      "final_diff"
+    ],
+    "trajectory_targets": [
+      "trajectory",
+      "verification_output"
+    ],
+    "caps": {
+      "tamper_zeroes_quality": true,
+      "build_failure_cap": 0.25
+    },
+    "evidence": {
+      "full_file_max_bytes": 80000,
+      "full_file_max_count": 8,
+      "diff_max_bytes": 400000,
+      "lockfile_globs": [
+        "go.sum",
+        "*.sum",
+        "package-lock.json",
+        "yarn.lock",
+        "Cargo.lock",
+        "poetry.lock",
+        "uv.lock"
+      ],
+      "exclude_full_file_dirs": [
+        "examples",
+        "tutorials",
+        "testdata",
+        "vendor"
+      ]
+    },
+    "bundle": {
+      "fingerprint": "0dff78b12c9c3e06",
+      "prose_digest": "0569b9ed9386ce6ad032f8b2853770a49ff1d2d44f44b438c78a8ff87a378ea3",
+      "evidence_version": "fenced-evidence-v2",
+      "editable_repo": "doltgresql",
+      "sibling_repo": "go-mysql-server",
+      "sibling_module": "github.com/dolthub/go-mysql-server",
+      "note": "computed with the Appendix D recipe over the tests/process/judge.toml criteria and the solution/TRUTH.md prose"
+    },
+    "reference_paths": [
+      "server/functions/framework/compiled_window_function.go",
+      "server/functions/framework/compiled_aggregate_function.go",
+      "server/functions/framework/functions.go",
+      "server/functions/framework/catalog.go",
+      "server/functions/window/rank.go",
+      "server/functions/window/row_number.go",
+      "server/functions/aggregate/numeric_aggregates.go",
+      "server/functions/aggregate/avg_aggregates.go",
+      "server/analyzer/init.go"
+    ],
+    "repo_roots": [
+      "/workspace/go-mysql-server",
+      "/workspace/doltgresql"
+    ]
+  },
+  "p2p_on_graded_tests": true
+}

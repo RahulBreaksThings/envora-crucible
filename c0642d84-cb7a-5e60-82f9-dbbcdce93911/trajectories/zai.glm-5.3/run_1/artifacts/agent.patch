@@ -1,0 +1,2824 @@
+diff -ruN /opt/pristine/workspace/doltgresql/postgres/parser/parser/sql.go ./postgres/parser/parser/sql.go
+--- /opt/pristine/workspace/doltgresql/postgres/parser/parser/sql.go	2026-10-29 01:13:40.000000000 +0000
++++ ./postgres/parser/parser/sql.go	2026-10-29 21:31:28.000000000 +0000
+@@ -39907,7 +39907,7 @@
+ 		sqlDollar = sqlS[sqlpt-2 : sqlpt+1]
+ //line sql-gen.y:13632
+ 		{
+-			sqlVAL.union.val = &tree.WindowDef{Name: tree.Name(sqlDollar[2].str)}
++			sqlVAL.union.val = &tree.WindowDef{RefName: tree.Name(sqlDollar[2].str)}
+ 		}
+ 	case 2540:
+ 		sqlDollar = sqlS[sqlpt-0 : sqlpt+1]
+diff -ruN /opt/pristine/workspace/doltgresql/postgres/parser/parser/sql.y ./postgres/parser/parser/sql.y
+--- /opt/pristine/workspace/doltgresql/postgres/parser/parser/sql.y	2026-10-29 01:05:50.000000000 +0000
++++ ./postgres/parser/parser/sql.y	2026-10-29 21:32:07.000000000 +0000
+@@ -5555,7 +5555,7 @@
+ deallocate_stmt:
+   DEALLOCATE name
+   {
+-    $$.val = &tree.Deallocate{Name: tree.Name($2)}
++    $$.val = &tree.Deallocate{RefName: tree.Name($2)}
+   }
+ | DEALLOCATE PREPARE name
+   {
+@@ -13630,7 +13630,7 @@
+   }
+ | OVER window_name
+   {
+-    $$.val = &tree.WindowDef{Name: tree.Name($2)}
++    $$.val = &tree.WindowDef{RefName: tree.Name($2)}
+   }
+ | /* EMPTY */
+   {
+diff -ruN /opt/pristine/workspace/doltgresql/server/analyzer/init.go ./server/analyzer/init.go
+--- /opt/pristine/workspace/doltgresql/server/analyzer/init.go	2026-10-29 01:05:50.000000000 +0000
++++ ./server/analyzer/init.go	2026-10-29 22:31:46.000000000 +0000
+@@ -21,6 +21,7 @@
+ 	"github.com/dolthub/go-mysql-server/sql/planbuilder"
+ 
+ 	pgexpression "github.com/dolthub/doltgresql/server/expression"
++	"github.com/dolthub/doltgresql/server/functions/framework"
+ )
+ 
+ // IDs are basically arbitrary, we just need to ensure that they do not conflict with existing IDs
+@@ -127,6 +128,7 @@
+ 	plan.ValidateForeignKeyDefinition = validateForeignKeyDefinition
+ 
+ 	planbuilder.IsAggregateFunc = IsAggregateFunc
++	planbuilder.IsWindowFunc = IsWindowFunc
+ 
+ 	expression.DefaultExpressionFactory = pgexpression.PostgresExpressionFactory{}
+ 
+@@ -148,6 +150,21 @@
+ 	return false
+ }
+ 
++// IsWindowFunc checks if the given function name is a window function. This is the entire set supported by
++// MySQL plus the window functions and aggregates that have been registered in Doltgres.
++func IsWindowFunc(name string) bool {
++	if planbuilder.IsMySQLWindowFuncName(name) {
++		return true
++	}
++
++	switch name {
++	case "array_agg", "bool_and", "bool_or":
++		return true
++	}
++
++	return framework.IsRegisteredWindowFunction(name)
++}
++
+ // insertAnalyzerRules inserts the given rule(s) before or after the given analyzer.RuleId, returning an updated slice.
+ func insertAnalyzerRules(rules []analyzer.Rule, id analyzer.RuleId, before bool, additionalRules ...analyzer.Rule) []analyzer.Rule {
+ 	inserted := false
+diff -ruN /opt/pristine/workspace/doltgresql/server/ast/select_clause.go ./server/ast/select_clause.go
+--- /opt/pristine/workspace/doltgresql/server/ast/select_clause.go	2026-10-29 01:05:50.000000000 +0000
++++ ./server/ast/select_clause.go	2026-10-29 21:44:43.000000000 +0000
+@@ -187,6 +187,9 @@
+ 	if err != nil {
+ 		return nil, err
+ 	}
++	if err = validateWindowInheritance(ctx, node.Exprs, node.Window); err != nil {
++		return nil, err
++	}
+ 	return &vitess.Select{
+ 		QueryOpts: vitess.QueryOpts{
+ 			Distinct:   distinct,
+diff -ruN /opt/pristine/workspace/doltgresql/server/ast/window.go ./server/ast/window.go
+--- /opt/pristine/workspace/doltgresql/server/ast/window.go	2026-10-29 01:05:50.000000000 +0000
++++ ./server/ast/window.go	2026-10-29 22:06:26.000000000 +0000
+@@ -16,10 +16,12 @@
+ 
+ import (
+ 	"github.com/cockroachdb/errors"
++	"github.com/dolthub/go-mysql-server/sql"
+ 
+ 	vitess "github.com/dolthub/vitess/go/vt/sqlparser"
+ 
+ 	"github.com/dolthub/doltgresql/postgres/parser/sem/tree"
++	pgexprs "github.com/dolthub/doltgresql/server/expression"
+ )
+ 
+ // nodeWindow handles *tree.Window nodes.
+@@ -88,6 +90,14 @@
+ 			if err != nil {
+ 				return nil, err
+ 			}
++			// GMS computes RANGE frames by adding or subtracting the offset from the ORDER BY column using its own
++			// arithmetic, so interval offsets are converted into the numeric form that its arithmetic understands.
++			if interval, ok := bound.OffsetExpr.(*tree.DInterval); ok {
++				boundExpr = vitess.InjectedExpr{
++					Expression: pgexprs.NewIntervalOffsetLiteral(interval.Duration),
++					Auth:       vitess.AuthInformation{},
++				}
++			}
+ 			bounds[i] = &vitess.FrameBound{
+ 				Expr: boundExpr,
+ 				Type: boundType,
+@@ -109,3 +119,89 @@
+ 		Frame:       frame,
+ 	}, nil
+ }
++
++// validateWindowInheritance returns an error if a window definition that references a named window conflicts with the
++// window definition that it inherits from. The planner performs the same checks while merging the definitions, however
++// it does not have access to the names of the windows involved, so we perform the checks here to keep the error
++// messages complete.
++func validateWindowInheritance(ctx *Context, exprs tree.SelectExprs, windowDefs tree.Window) error {
++	if len(windowDefs) == 0 {
++		return nil
++	}
++	defsByName := make(map[string]*tree.WindowDef, len(windowDefs))
++	for _, def := range windowDefs {
++		defsByName[string(def.Name)] = def
++	}
++	visitor := &windowInheritanceVisitor{defsByName: defsByName}
++	for i := range exprs {
++		tree.WalkExprConst(visitor, exprs[i].Expr)
++		if visitor.err != nil {
++			return visitor.err
++		}
++	}
++	// The named window definitions may also inherit from each other
++	for _, def := range windowDefs {
++		if err := checkWindowInheritance(def, defsByName); err != nil {
++			return err
++		}
++	}
++	return nil
++}
++
++// windowInheritanceVisitor visits the select expressions of a statement to find the window definitions that are
++// referenced by window functions.
++type windowInheritanceVisitor struct {
++	defsByName map[string]*tree.WindowDef
++	err        error
++}
++
++var _ tree.Visitor = (*windowInheritanceVisitor)(nil)
++
++// VisitPre implements the tree.Visitor interface.
++func (v *windowInheritanceVisitor) VisitPre(expr tree.Expr) (recurse bool, newExpr tree.Expr) {
++	switch expr := expr.(type) {
++	case *tree.Subquery:
++		// The named windows of the enclosing query are not visible within a subquery
++		return false, expr
++	case *tree.FuncExpr:
++		if expr.WindowDef != nil {
++			v.err = checkWindowInheritance(expr.WindowDef, v.defsByName)
++			if v.err != nil {
++				return false, expr
++			}
++		}
++	}
++	return true, expr
++}
++
++// VisitPost implements the tree.Visitor interface.
++func (v *windowInheritanceVisitor) VisitPost(expr tree.Expr) tree.Expr {
++	return expr
++}
++
++// checkWindowInheritance returns an error if the window definition given conflicts with the named window definition
++// that it inherits from. Window definitions that do not reference a named window, or that reference a window that is
++// not present, are left to the planner to handle.
++func checkWindowInheritance(def *tree.WindowDef, defsByName map[string]*tree.WindowDef) error {
++	if def == nil || def.RefName == "" {
++		return nil
++	}
++	ref, ok := defsByName[string(def.RefName)]
++	if !ok || ref == nil {
++		return nil
++	}
++	if len(def.Partitions) > 0 && len(ref.Partitions) > 0 {
++		return sql.ErrInvalidWindowInheritance.New(string(def.RefName), string(ref.Name), "both contain partition by clause")
++	}
++	if len(def.OrderBy) > 0 && len(ref.OrderBy) > 0 {
++		return sql.ErrInvalidWindowInheritance.New(string(def.RefName), string(ref.Name), "both contain order by clause")
++	}
++	// Only explicitly specified frames may conflict: a window definition without an ORDER BY or frame clause is given
++	// the default frame by the planner, which never conflicts with the frame of the window it inherits from.
++	if def.Frame != nil && ref.Frame != nil {
++		if tree.AsString(def.Frame) != tree.AsString(ref.Frame) {
++			return sql.ErrInvalidWindowInheritance.New(string(def.RefName), string(ref.Name), "both contain different frame clauses")
++		}
++	}
++	return nil
++}
+diff -ruN /opt/pristine/workspace/doltgresql/server/expression/literal.go ./server/expression/literal.go
+--- /opt/pristine/workspace/doltgresql/server/expression/literal.go	2026-10-29 01:05:50.000000000 +0000
++++ ./server/expression/literal.go	2026-10-29 22:06:18.000000000 +0000
+@@ -71,6 +71,17 @@
+ 	return expression.NewLiteral(stringValue, pgtypes.Text)
+ }
+ 
++// NewIntervalOffsetLiteral returns a new *expression.Literal containing the given interval expressed as a number of
++// seconds. This is used for the offsets of RANGE window frames: GMS computes the frame boundaries by adding or
++// subtracting the offset from the ORDER BY column using its own arithmetic, which represents dates and times as their
++// Unix timestamp and requires the offset to be numeric as well.
++func NewIntervalOffsetLiteral(interval duration.Duration) *expression.Literal {
++	// A month is approximated as 30 days, as the offset must be a single fixed length of time.
++	months := float64(interval.Months) * 30 * 24 * 60 * 60
++	days := float64(interval.Days) * 24 * 60 * 60
++	return expression.NewLiteral(months+days+float64(interval.Nanos())/1e9, pgtypes.Float64)
++}
++
+ // NewIntervalLiteral returns a new *expression.Literal containing a INTERVAL value.
+ func NewIntervalLiteral(duration duration.Duration) *expression.Literal {
+ 	return expression.NewLiteral(duration, pgtypes.Interval)
+diff -ruN /opt/pristine/workspace/doltgresql/server/functions/aggregate/bitwise.go ./server/functions/aggregate/bitwise.go
+--- /opt/pristine/workspace/doltgresql/server/functions/aggregate/bitwise.go	1970-01-01 00:00:00.000000000 +0000
++++ ./server/functions/aggregate/bitwise.go	2026-10-29 21:41:03.000000000 +0000
+@@ -0,0 +1,149 @@
++// Copyright 2025 Dolthub, Inc.
++//
++// Licensed under the Apache License, Version 2.0 (the "License");
++// you may not use this file except in compliance with the License.
++// You may obtain a copy of the License at
++//
++//     http://www.apache.org/licenses/LICENSE-2.0
++//
++// Unless required by applicable law or agreed to in writing, software
++// distributed under the License is distributed on an "AS IS" BASIS,
++// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++// See the License for the specific language governing permissions and
++// limitations under the License.
++
++package aggregate
++
++import (
++	"github.com/cockroachdb/errors"
++	"github.com/dolthub/go-mysql-server/sql"
++
++	"github.com/dolthub/doltgresql/server/functions/framework"
++	pgtypes "github.com/dolthub/doltgresql/server/types"
++)
++
++// bitwiseKind denotes the bitwise operation performed by an aggregate function.
++type bitwiseKind int
++
++const (
++	bitwiseKindAnd bitwiseKind = iota
++	bitwiseKindOr
++	bitwiseKindXor
++)
++
++// initBitwise registers the functions to the catalog.
++func initBitwise() {
++	for _, kind := range []bitwiseKind{bitwiseKindAnd, bitwiseKindOr, bitwiseKindXor} {
++		framework.RegisterAggregateFunction(bitwiseFunction(kind, pgtypes.Int16, pgtypes.Int16))
++		framework.RegisterAggregateFunction(bitwiseFunction(kind, pgtypes.Int32, pgtypes.Int32))
++		framework.RegisterAggregateFunction(bitwiseFunction(kind, pgtypes.Int64, pgtypes.Int64))
++	}
++}
++
++// bitwiseFunction returns the aggregate function definition of the given kind for the given parameter and return type.
++func bitwiseFunction(kind bitwiseKind, parameterType, returnType *pgtypes.DoltgresType) framework.Func1Aggregate {
++	var name string
++	switch kind {
++	case bitwiseKindAnd:
++		name = "bit_and"
++	case bitwiseKindOr:
++		name = "bit_or"
++	case bitwiseKindXor:
++		name = "bit_xor"
++	default:
++		panic("unknown bitwise aggregate function kind")
++	}
++	return framework.Func1Aggregate{
++		Function1: framework.Function1{
++			Name:       name,
++			Return:     returnType,
++			Parameters: [1]*pgtypes.DoltgresType{parameterType},
++			Strict:     true,
++			Callable: func(ctx *sql.Context, paramsAndReturn [2]*pgtypes.DoltgresType, val1 any) (any, error) {
++				return nil, nil
++			},
++		},
++		NewAggBuffer: func(exprs []sql.Expression) (sql.AggregationBuffer, error) {
++			return newBitwiseBuffer(kind, parameterType, exprs[0]), nil
++		},
++	}
++}
++
++// newBitwiseBuffer creates a new aggregation buffer for the bitwise aggregate function of the given kind.
++func newBitwiseBuffer(kind bitwiseKind, typ *pgtypes.DoltgresType, expr sql.Expression) sql.AggregationBuffer {
++	return &bitwiseBuffer{
++		kind: kind,
++		typ:  typ,
++		expr: expr,
++	}
++}
++
++// bitwiseBuffer is an aggregation buffer for the bitwise aggregate functions, which return the same type as their
++// parameter, or NULL if no non-null value was seen.
++type bitwiseBuffer struct {
++	kind  bitwiseKind
++	typ   *pgtypes.DoltgresType
++	expr  sql.Expression
++	value int64
++	seen  bool
++}
++
++var _ sql.AggregationBuffer = (*bitwiseBuffer)(nil)
++
++// Dispose implements sql.AggregationBuffer
++func (a *bitwiseBuffer) Dispose(ctx *sql.Context) {}
++
++// Eval implements sql.AggregationBuffer
++func (a *bitwiseBuffer) Eval(ctx *sql.Context) (interface{}, error) {
++	if !a.seen {
++		return nil, nil
++	}
++	switch a.typ.ID {
++	case pgtypes.Int16.ID:
++		return int16(a.value), nil
++	case pgtypes.Int32.ID:
++		return int32(a.value), nil
++	case pgtypes.Int64.ID:
++		return a.value, nil
++	default:
++		return nil, errors.Errorf("unhandled type %s for a bitwise aggregate", a.typ.String())
++	}
++}
++
++// Update implements sql.AggregationBuffer
++func (a *bitwiseBuffer) Update(ctx *sql.Context, row sql.Row) error {
++	val, err := a.expr.Eval(ctx, row)
++	if err != nil {
++		return err
++	}
++	if val == nil {
++		return nil
++	}
++	var addend int64
++	switch val := val.(type) {
++	case int16:
++		addend = int64(val)
++	case int32:
++		addend = int64(val)
++	case int64:
++		addend = val
++	default:
++		return errors.Errorf("unhandled type %T for a bitwise aggregate", val)
++	}
++	if !a.seen {
++		a.value = addend
++		a.seen = true
++		return nil
++	}
++	switch a.kind {
++	case bitwiseKindAnd:
++		a.value &= addend
++	case bitwiseKindOr:
++		a.value |= addend
++	case bitwiseKindXor:
++		a.value ^= addend
++	default:
++		panic("unknown bitwise aggregate function kind")
++	}
++	return nil
++}
+diff -ruN /opt/pristine/workspace/doltgresql/server/functions/aggregate/init.go ./server/functions/aggregate/init.go
+--- /opt/pristine/workspace/doltgresql/server/functions/aggregate/init.go	2026-10-29 01:05:50.000000000 +0000
++++ ./server/functions/aggregate/init.go	2026-10-29 22:41:35.000000000 +0000
+@@ -16,4 +16,6 @@
+ 
+ func Init() {
+ 	initBoolAggs()
++	initSumAvg()
++	initBitwise()
+ }
+diff -ruN /opt/pristine/workspace/doltgresql/server/functions/aggregate/sum_avg.go ./server/functions/aggregate/sum_avg.go
+--- /opt/pristine/workspace/doltgresql/server/functions/aggregate/sum_avg.go	1970-01-01 00:00:00.000000000 +0000
++++ ./server/functions/aggregate/sum_avg.go	2026-10-29 22:25:31.000000000 +0000
+@@ -0,0 +1,665 @@
++// Copyright 2025 Dolthub, Inc.
++//
++// Licensed under the Apache License, Version 2.0 (the "License");
++// you may not use this file except in compliance with the License.
++// You may obtain a copy of the License at
++//
++//     http://www.apache.org/licenses/LICENSE-2.0
++//
++// Unless required by applicable law or agreed to in writing, software
++// distributed under the License is distributed on an "AS IS" BASIS,
++// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++// See the License for the specific language governing permissions and
++// limitations under the License.
++
++package aggregate
++
++import (
++	"math"
++
++	"github.com/cockroachdb/apd/v3"
++	"github.com/cockroachdb/errors"
++	"github.com/dolthub/go-mysql-server/sql"
++
++	"github.com/dolthub/doltgresql/postgres/parser/duration"
++	"github.com/dolthub/doltgresql/server/functions/framework"
++	pgtypes "github.com/dolthub/doltgresql/server/types"
++)
++
++// initSumAvg registers the functions to the catalog.
++func initSumAvg() {
++	// sum
++	framework.RegisterAggregateFunction(sumInt2)
++	framework.RegisterAggregateFunction(sumInt4)
++	framework.RegisterAggregateFunction(sumInt8)
++	framework.RegisterAggregateFunction(sumFloat4)
++	framework.RegisterAggregateFunction(sumFloat8)
++	framework.RegisterAggregateFunction(sumNumeric)
++	framework.RegisterAggregateFunction(sumInterval)
++
++	// avg
++	framework.RegisterAggregateFunction(avgInt2)
++	framework.RegisterAggregateFunction(avgInt4)
++	framework.RegisterAggregateFunction(avgInt8)
++	framework.RegisterAggregateFunction(avgFloat4)
++	framework.RegisterAggregateFunction(avgFloat8)
++	framework.RegisterAggregateFunction(avgNumeric)
++	framework.RegisterAggregateFunction(avgInterval)
++}
++
++// sumInt2 represents the PostgreSQL sum function for int2.
++var sumInt2 = framework.Func1Aggregate{
++	Function1: framework.Function1{
++		Name:       "sum",
++		Return:     pgtypes.Int64,
++		Parameters: [1]*pgtypes.DoltgresType{pgtypes.Int16},
++		Strict:     true,
++		Callable: func(ctx *sql.Context, paramsAndReturn [2]*pgtypes.DoltgresType, val1 any) (any, error) {
++			return nil, nil
++		},
++	},
++	NewAggBuffer: func(exprs []sql.Expression) (sql.AggregationBuffer, error) {
++		return newSumIntegerBuffer(exprs[0]), nil
++	},
++}
++
++// sumInt4 represents the PostgreSQL sum function for int4.
++var sumInt4 = framework.Func1Aggregate{
++	Function1: framework.Function1{
++		Name:       "sum",
++		Return:     pgtypes.Int64,
++		Parameters: [1]*pgtypes.DoltgresType{pgtypes.Int32},
++		Strict:     true,
++		Callable: func(ctx *sql.Context, paramsAndReturn [2]*pgtypes.DoltgresType, val1 any) (any, error) {
++			return nil, nil
++		},
++	},
++	NewAggBuffer: func(exprs []sql.Expression) (sql.AggregationBuffer, error) {
++		return newSumIntegerBuffer(exprs[0]), nil
++	},
++}
++
++// sumInt8 represents the PostgreSQL sum function for int8, which returns numeric to avoid overflowing.
++var sumInt8 = framework.Func1Aggregate{
++	Function1: framework.Function1{
++		Name:       "sum",
++		Return:     pgtypes.Numeric,
++		Parameters: [1]*pgtypes.DoltgresType{pgtypes.Int64},
++		Strict:     true,
++		Callable: func(ctx *sql.Context, paramsAndReturn [2]*pgtypes.DoltgresType, val1 any) (any, error) {
++			return nil, nil
++		},
++	},
++	NewAggBuffer: func(exprs []sql.Expression) (sql.AggregationBuffer, error) {
++		return newSumDecimalBuffer(exprs[0]), nil
++	},
++}
++
++// sumFloat4 represents the PostgreSQL sum function for float4.
++var sumFloat4 = framework.Func1Aggregate{
++	Function1: framework.Function1{
++		Name:       "sum",
++		Return:     pgtypes.Float32,
++		Parameters: [1]*pgtypes.DoltgresType{pgtypes.Float32},
++		Strict:     true,
++		Callable: func(ctx *sql.Context, paramsAndReturn [2]*pgtypes.DoltgresType, val1 any) (any, error) {
++			return nil, nil
++		},
++	},
++	NewAggBuffer: func(exprs []sql.Expression) (sql.AggregationBuffer, error) {
++		return newSumFloatBuffer(exprs[0], true), nil
++	},
++}
++
++// sumFloat8 represents the PostgreSQL sum function for float8.
++var sumFloat8 = framework.Func1Aggregate{
++	Function1: framework.Function1{
++		Name:       "sum",
++		Return:     pgtypes.Float64,
++		Parameters: [1]*pgtypes.DoltgresType{pgtypes.Float64},
++		Strict:     true,
++		Callable: func(ctx *sql.Context, paramsAndReturn [2]*pgtypes.DoltgresType, val1 any) (any, error) {
++			return nil, nil
++		},
++	},
++	NewAggBuffer: func(exprs []sql.Expression) (sql.AggregationBuffer, error) {
++		return newSumFloatBuffer(exprs[0], false), nil
++	},
++}
++
++// sumNumeric represents the PostgreSQL sum function for numeric.
++var sumNumeric = framework.Func1Aggregate{
++	Function1: framework.Function1{
++		Name:       "sum",
++		Return:     pgtypes.Numeric,
++		Parameters: [1]*pgtypes.DoltgresType{pgtypes.Numeric},
++		Strict:     true,
++		Callable: func(ctx *sql.Context, paramsAndReturn [2]*pgtypes.DoltgresType, val1 any) (any, error) {
++			return nil, nil
++		},
++	},
++	NewAggBuffer: func(exprs []sql.Expression) (sql.AggregationBuffer, error) {
++		return newSumDecimalBuffer(exprs[0]), nil
++	},
++}
++
++// sumInterval represents the PostgreSQL sum function for interval.
++var sumInterval = framework.Func1Aggregate{
++	Function1: framework.Function1{
++		Name:       "sum",
++		Return:     pgtypes.Interval,
++		Parameters: [1]*pgtypes.DoltgresType{pgtypes.Interval},
++		Strict:     true,
++		Callable: func(ctx *sql.Context, paramsAndReturn [2]*pgtypes.DoltgresType, val1 any) (any, error) {
++			return nil, nil
++		},
++	},
++	NewAggBuffer: func(exprs []sql.Expression) (sql.AggregationBuffer, error) {
++		return newSumIntervalBuffer(exprs[0]), nil
++	},
++}
++
++// avgInt2 represents the PostgreSQL avg function for int2.
++var avgInt2 = framework.Func1Aggregate{
++	Function1: framework.Function1{
++		Name:       "avg",
++		Return:     pgtypes.Numeric,
++		Parameters: [1]*pgtypes.DoltgresType{pgtypes.Int16},
++		Strict:     true,
++		Callable: func(ctx *sql.Context, paramsAndReturn [2]*pgtypes.DoltgresType, val1 any) (any, error) {
++			return nil, nil
++		},
++	},
++	NewAggBuffer: func(exprs []sql.Expression) (sql.AggregationBuffer, error) {
++		return newAvgDecimalBuffer(exprs[0]), nil
++	},
++}
++
++// avgInt4 represents the PostgreSQL avg function for int4.
++var avgInt4 = framework.Func1Aggregate{
++	Function1: framework.Function1{
++		Name:       "avg",
++		Return:     pgtypes.Numeric,
++		Parameters: [1]*pgtypes.DoltgresType{pgtypes.Int32},
++		Strict:     true,
++		Callable: func(ctx *sql.Context, paramsAndReturn [2]*pgtypes.DoltgresType, val1 any) (any, error) {
++			return nil, nil
++		},
++	},
++	NewAggBuffer: func(exprs []sql.Expression) (sql.AggregationBuffer, error) {
++		return newAvgDecimalBuffer(exprs[0]), nil
++	},
++}
++
++// avgInt8 represents the PostgreSQL avg function for int8.
++var avgInt8 = framework.Func1Aggregate{
++	Function1: framework.Function1{
++		Name:       "avg",
++		Return:     pgtypes.Numeric,
++		Parameters: [1]*pgtypes.DoltgresType{pgtypes.Int64},
++		Strict:     true,
++		Callable: func(ctx *sql.Context, paramsAndReturn [2]*pgtypes.DoltgresType, val1 any) (any, error) {
++			return nil, nil
++		},
++	},
++	NewAggBuffer: func(exprs []sql.Expression) (sql.AggregationBuffer, error) {
++		return newAvgDecimalBuffer(exprs[0]), nil
++	},
++}
++
++// avgFloat4 represents the PostgreSQL avg function for float4, which returns double precision.
++var avgFloat4 = framework.Func1Aggregate{
++	Function1: framework.Function1{
++		Name:       "avg",
++		Return:     pgtypes.Float64,
++		Parameters: [1]*pgtypes.DoltgresType{pgtypes.Float32},
++		Strict:     true,
++		Callable: func(ctx *sql.Context, paramsAndReturn [2]*pgtypes.DoltgresType, val1 any) (any, error) {
++			return nil, nil
++		},
++	},
++	NewAggBuffer: func(exprs []sql.Expression) (sql.AggregationBuffer, error) {
++		return newAvgFloatBuffer(exprs[0]), nil
++	},
++}
++
++// avgFloat8 represents the PostgreSQL avg function for float8.
++var avgFloat8 = framework.Func1Aggregate{
++	Function1: framework.Function1{
++		Name:       "avg",
++		Return:     pgtypes.Float64,
++		Parameters: [1]*pgtypes.DoltgresType{pgtypes.Float64},
++		Strict:     true,
++		Callable: func(ctx *sql.Context, paramsAndReturn [2]*pgtypes.DoltgresType, val1 any) (any, error) {
++			return nil, nil
++		},
++	},
++	NewAggBuffer: func(exprs []sql.Expression) (sql.AggregationBuffer, error) {
++		return newAvgFloatBuffer(exprs[0]), nil
++	},
++}
++
++// avgNumeric represents the PostgreSQL avg function for numeric.
++var avgNumeric = framework.Func1Aggregate{
++	Function1: framework.Function1{
++		Name:       "avg",
++		Return:     pgtypes.Numeric,
++		Parameters: [1]*pgtypes.DoltgresType{pgtypes.Numeric},
++		Strict:     true,
++		Callable: func(ctx *sql.Context, paramsAndReturn [2]*pgtypes.DoltgresType, val1 any) (any, error) {
++			return nil, nil
++		},
++	},
++	NewAggBuffer: func(exprs []sql.Expression) (sql.AggregationBuffer, error) {
++		return newAvgDecimalBuffer(exprs[0]), nil
++	},
++}
++
++// avgInterval represents the PostgreSQL avg function for interval.
++var avgInterval = framework.Func1Aggregate{
++	Function1: framework.Function1{
++		Name:       "avg",
++		Return:     pgtypes.Interval,
++		Parameters: [1]*pgtypes.DoltgresType{pgtypes.Interval},
++		Strict:     true,
++		Callable: func(ctx *sql.Context, paramsAndReturn [2]*pgtypes.DoltgresType, val1 any) (any, error) {
++			return nil, nil
++		},
++	},
++	NewAggBuffer: func(exprs []sql.Expression) (sql.AggregationBuffer, error) {
++		return newAvgIntervalBuffer(exprs[0]), nil
++	},
++}
++
++// newSumIntegerBuffer creates a new aggregation buffer that sums int2 and int4 values into an int8.
++func newSumIntegerBuffer(expr sql.Expression) sql.AggregationBuffer {
++	return &sumIntegerBuffer{expr: expr}
++}
++
++// sumIntegerBuffer is an aggregation buffer for sum over int2 and int4 values.
++type sumIntegerBuffer struct {
++	expr sql.Expression
++	sum  int64
++	seen bool
++}
++
++var _ sql.AggregationBuffer = (*sumIntegerBuffer)(nil)
++
++// Dispose implements sql.AggregationBuffer
++func (a *sumIntegerBuffer) Dispose(ctx *sql.Context) {}
++
++// Eval implements sql.AggregationBuffer
++func (a *sumIntegerBuffer) Eval(ctx *sql.Context) (interface{}, error) {
++	if !a.seen {
++		return nil, nil
++	}
++	return a.sum, nil
++}
++
++// Update implements sql.AggregationBuffer
++func (a *sumIntegerBuffer) Update(ctx *sql.Context, row sql.Row) error {
++	val, err := a.expr.Eval(ctx, row)
++	if err != nil {
++		return err
++	}
++	if val == nil {
++		return nil
++	}
++	var addend int64
++	switch val := val.(type) {
++	case int16:
++		addend = int64(val)
++	case int32:
++		addend = int64(val)
++	default:
++		return errors.Errorf("unhandled type %T for sum", val)
++	}
++	newSum := a.sum + addend
++	if (addend > 0 && newSum < a.sum) || (addend < 0 && newSum > a.sum) {
++		return errors.Errorf("bigint out of range")
++	}
++	a.sum = newSum
++	a.seen = true
++	return nil
++}
++
++// newSumFloatBuffer creates a new aggregation buffer that sums float4 and float8 values. The buffer returns a float32
++// when the parameter is a float4, as the sum of float4 values is a float4, matching the return type of the function.
++func newSumFloatBuffer(expr sql.Expression, isFloat32 bool) sql.AggregationBuffer {
++	return &sumFloatBuffer{expr: expr, isFloat32: isFloat32}
++}
++
++// sumFloatBuffer is an aggregation buffer for sum over float4 and float8 values.
++type sumFloatBuffer struct {
++	expr      sql.Expression
++	isFloat32 bool
++	sum       float64
++	seen      bool
++}
++
++var _ sql.AggregationBuffer = (*sumFloatBuffer)(nil)
++
++// Dispose implements sql.AggregationBuffer
++func (a *sumFloatBuffer) Dispose(ctx *sql.Context) {}
++
++// Eval implements sql.AggregationBuffer
++func (a *sumFloatBuffer) Eval(ctx *sql.Context) (interface{}, error) {
++	if !a.seen {
++		return nil, nil
++	}
++	if a.isFloat32 {
++		return float32(a.sum), nil
++	}
++	return a.sum, nil
++}
++
++// Update implements sql.AggregationBuffer
++func (a *sumFloatBuffer) Update(ctx *sql.Context, row sql.Row) error {
++	val, err := a.expr.Eval(ctx, row)
++	if err != nil {
++		return err
++	}
++	if val == nil {
++		return nil
++	}
++	switch val := val.(type) {
++	case float32:
++		a.sum += float64(val)
++	case float64:
++		a.sum += val
++	default:
++		return errors.Errorf("unhandled type %T for sum", val)
++	}
++	a.seen = true
++	return nil
++}
++
++// newSumDecimalBuffer creates a new aggregation buffer that sums numeric values (and int8 values, which sum to
++// numeric).
++func newSumDecimalBuffer(expr sql.Expression) sql.AggregationBuffer {
++	return &sumDecimalBuffer{expr: expr}
++}
++
++// sumDecimalBuffer is an aggregation buffer for sum over numeric and int8 values.
++type sumDecimalBuffer struct {
++	expr sql.Expression
++	sum  *apd.Decimal
++	seen bool
++}
++
++var _ sql.AggregationBuffer = (*sumDecimalBuffer)(nil)
++
++// Dispose implements sql.AggregationBuffer
++func (a *sumDecimalBuffer) Dispose(ctx *sql.Context) {}
++
++// Eval implements sql.AggregationBuffer
++func (a *sumDecimalBuffer) Eval(ctx *sql.Context) (interface{}, error) {
++	if !a.seen {
++		return nil, nil
++	}
++	return a.sum, nil
++}
++
++// Update implements sql.AggregationBuffer
++func (a *sumDecimalBuffer) Update(ctx *sql.Context, row sql.Row) error {
++	val, err := a.expr.Eval(ctx, row)
++	if err != nil {
++		return err
++	}
++	if val == nil {
++		return nil
++	}
++	dec, err := decimalFromValue(val)
++	if err != nil {
++		return err
++	}
++	if a.sum == nil {
++		a.sum = new(apd.Decimal).Set(dec)
++	} else {
++		a.sum = numericAdd(a.sum, dec)
++	}
++	a.seen = true
++	return nil
++}
++
++// newSumIntervalBuffer creates a new aggregation buffer that sums interval values.
++func newSumIntervalBuffer(expr sql.Expression) sql.AggregationBuffer {
++	return &sumIntervalBuffer{expr: expr}
++}
++
++// sumIntervalBuffer is an aggregation buffer for sum over interval values.
++type sumIntervalBuffer struct {
++	expr sql.Expression
++	sum  duration.Duration
++	seen bool
++}
++
++var _ sql.AggregationBuffer = (*sumIntervalBuffer)(nil)
++
++// Dispose implements sql.AggregationBuffer
++func (a *sumIntervalBuffer) Dispose(ctx *sql.Context) {}
++
++// Eval implements sql.AggregationBuffer
++func (a *sumIntervalBuffer) Eval(ctx *sql.Context) (interface{}, error) {
++	if !a.seen {
++		return nil, nil
++	}
++	return a.sum, nil
++}
++
++// Update implements sql.AggregationBuffer
++func (a *sumIntervalBuffer) Update(ctx *sql.Context, row sql.Row) error {
++	val, err := a.expr.Eval(ctx, row)
++	if err != nil {
++		return err
++	}
++	if val == nil {
++		return nil
++	}
++	interval, ok := val.(duration.Duration)
++	if !ok {
++		return errors.Errorf("unhandled type %T for sum", val)
++	}
++	a.sum = a.sum.Add(interval)
++	a.seen = true
++	return nil
++}
++
++// newAvgDecimalBuffer creates a new aggregation buffer that averages numeric and integer values, returning a numeric
++// value.
++func newAvgDecimalBuffer(expr sql.Expression) sql.AggregationBuffer {
++	return &avgDecimalBuffer{expr: expr}
++}
++
++// avgDecimalBuffer is an aggregation buffer for avg over numeric and integer values.
++type avgDecimalBuffer struct {
++	expr  sql.Expression
++	sum   *apd.Decimal
++	count int64
++}
++
++var _ sql.AggregationBuffer = (*avgDecimalBuffer)(nil)
++
++// Dispose implements sql.AggregationBuffer
++func (a *avgDecimalBuffer) Dispose(ctx *sql.Context) {}
++
++// Eval implements sql.AggregationBuffer
++func (a *avgDecimalBuffer) Eval(ctx *sql.Context) (interface{}, error) {
++	if a.count == 0 {
++		return nil, nil
++	}
++	return numericAvg(a.sum, a.count)
++}
++
++// Update implements sql.AggregationBuffer
++func (a *avgDecimalBuffer) Update(ctx *sql.Context, row sql.Row) error {
++	val, err := a.expr.Eval(ctx, row)
++	if err != nil {
++		return err
++	}
++	if val == nil {
++		return nil
++	}
++	dec, err := decimalFromValue(val)
++	if err != nil {
++		return err
++	}
++	if a.sum == nil {
++		a.sum = new(apd.Decimal).Set(dec)
++	} else {
++		a.sum = numericAdd(a.sum, dec)
++	}
++	a.count++
++	return nil
++}
++
++// newAvgFloatBuffer creates a new aggregation buffer that averages float4 and float8 values, returning a double
++// precision value.
++func newAvgFloatBuffer(expr sql.Expression) sql.AggregationBuffer {
++	return &avgFloatBuffer{expr: expr}
++}
++
++// avgFloatBuffer is an aggregation buffer for avg over float4 and float8 values.
++type avgFloatBuffer struct {
++	expr  sql.Expression
++	sum   float64
++	count int64
++}
++
++var _ sql.AggregationBuffer = (*avgFloatBuffer)(nil)
++
++// Dispose implements sql.AggregationBuffer
++func (a *avgFloatBuffer) Dispose(ctx *sql.Context) {}
++
++// Eval implements sql.AggregationBuffer
++func (a *avgFloatBuffer) Eval(ctx *sql.Context) (interface{}, error) {
++	if a.count == 0 {
++		return nil, nil
++	}
++	return a.sum / float64(a.count), nil
++}
++
++// Update implements sql.AggregationBuffer
++func (a *avgFloatBuffer) Update(ctx *sql.Context, row sql.Row) error {
++	val, err := a.expr.Eval(ctx, row)
++	if err != nil {
++		return err
++	}
++	if val == nil {
++		return nil
++	}
++	switch val := val.(type) {
++	case float32:
++		a.sum += float64(val)
++	case float64:
++		a.sum += val
++	default:
++		return errors.Errorf("unhandled type %T for avg", val)
++	}
++	a.count++
++	return nil
++}
++
++// newAvgIntervalBuffer creates a new aggregation buffer that averages interval values.
++func newAvgIntervalBuffer(expr sql.Expression) sql.AggregationBuffer {
++	return &avgIntervalBuffer{expr: expr}
++}
++
++// avgIntervalBuffer is an aggregation buffer for avg over interval values.
++type avgIntervalBuffer struct {
++	expr  sql.Expression
++	sum   duration.Duration
++	count int64
++}
++
++var _ sql.AggregationBuffer = (*avgIntervalBuffer)(nil)
++
++// Dispose implements sql.AggregationBuffer
++func (a *avgIntervalBuffer) Dispose(ctx *sql.Context) {}
++
++// Eval implements sql.AggregationBuffer
++func (a *avgIntervalBuffer) Eval(ctx *sql.Context) (interface{}, error) {
++	if a.count == 0 {
++		return nil, nil
++	}
++	return a.sum.Div(a.count), nil
++}
++
++// Update implements sql.AggregationBuffer
++func (a *avgIntervalBuffer) Update(ctx *sql.Context, row sql.Row) error {
++	val, err := a.expr.Eval(ctx, row)
++	if err != nil {
++		return err
++	}
++	if val == nil {
++		return nil
++	}
++	interval, ok := val.(duration.Duration)
++	if !ok {
++		return errors.Errorf("unhandled type %T for avg", val)
++	}
++	a.sum = a.sum.Add(interval)
++	a.count++
++	return nil
++}
++
++// decimalFromValue returns the given value as a numeric value, or an error if the value cannot be represented as one.
++func decimalFromValue(val any) (*apd.Decimal, error) {
++	switch val := val.(type) {
++	case int16:
++		return apd.New(int64(val), 0), nil
++	case int32:
++		return apd.New(int64(val), 0), nil
++	case int64:
++		return apd.New(val, 0), nil
++	case uint64:
++		dec := new(apd.Decimal)
++		dec.Coeff.SetUint64(val)
++		return dec, nil
++	case *apd.Decimal:
++		return val, nil
++	default:
++		return nil, errors.Errorf("unhandled type %T for a numeric aggregate", val)
++	}
++}
++
++// numericAdd returns the sum of the two numerics given, handling NaN and infinity the same way that PostgreSQL's
++// numeric_add does.
++func numericAdd(a, b *apd.Decimal) *apd.Decimal {
++	if a.Form == apd.NaN || b.Form == apd.NaN ||
++		(a.Form == apd.Infinite && b.Form == apd.Infinite && b.Negative != a.Negative) {
++		return pgtypes.NumericNaN
++	}
++	if a.Form == apd.Infinite || b.Form == apd.Infinite {
++		if a.Negative || b.Negative {
++			return pgtypes.NumericNegInf
++		}
++		return pgtypes.NumericInf
++	}
++	res := new(apd.Decimal)
++	p := uint32(math.Max(float64(a.NumDigits()), float64(b.NumDigits())) +
++		math.Max(math.Abs(float64(a.Exponent)), math.Abs(float64(b.Exponent))))
++	_, _ = sql.DecimalCtx.WithPrecision(p).Add(res, a, b)
++	return res
++}
++
++// numericAvg returns the average of the given sum and count, which is a numeric value without any trailing
++// fractional zeros (e.g. 15 rather than 15.0000000000000000).
++func numericAvg(sum *apd.Decimal, count int64) (*apd.Decimal, error) {
++	if count == 0 {
++		return nil, nil
++	}
++	if sum.Form != apd.Finite {
++		return sum, nil
++	}
++	quotient := new(apd.Decimal)
++	// The quotient is computed with enough significant digits to represent the average precisely, before any trailing
++	// zeros are removed from the result.
++	precision := sum.NumDigits() + int64(16)
++	_, err := sql.DecimalCtx.WithPrecision(uint32(precision)).Quo(quotient, sum, apd.New(count, 0))
++	if err != nil {
++		return nil, err
++	}
++	quotient.Reduce(quotient)
++	return quotient, nil
++}
+diff -ruN /opt/pristine/workspace/doltgresql/server/functions/framework/aggregate_window.go ./server/functions/framework/aggregate_window.go
+--- /opt/pristine/workspace/doltgresql/server/functions/framework/aggregate_window.go	1970-01-01 00:00:00.000000000 +0000
++++ ./server/functions/framework/aggregate_window.go	2026-10-29 21:22:08.000000000 +0000
+@@ -0,0 +1,166 @@
++// Copyright 2025 Dolthub, Inc.
++//
++// Licensed under the Apache License, Version 2.0 (the "License");
++// you may not use this file except in compliance with the License.
++// You may obtain a copy of the License at
++//
++//     http://www.apache.org/licenses/LICENSE-2.0
++//
++// Unless required by applicable law or agreed to in writing, software
++// distributed under the License is distributed on an "AS IS" BASIS,
++// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++// See the License for the specific language governing permissions and
++// limitations under the License.
++
++package framework
++
++import (
++	"github.com/dolthub/go-mysql-server/sql"
++	"github.com/dolthub/go-mysql-server/sql/expression/function/aggregation"
++
++	"github.com/dolthub/doltgresql/core/casts"
++	pgtypes "github.com/dolthub/doltgresql/server/types"
++)
++
++// castExpression wraps a child expression and applies a cast to each value it evaluates to. This is used to ensure
++// that aggregation buffers receive arguments in the type expected by the resolved overload, mirroring what the scalar
++// function evaluation path does.
++type castExpression struct {
++	child      sql.Expression
++	cast       casts.Cast
++	sourceType *pgtypes.DoltgresType
++	targetType *pgtypes.DoltgresType
++}
++
++var _ sql.Expression = (*castExpression)(nil)
++
++// Resolved implements sql.Expression
++func (e *castExpression) Resolved() bool {
++	return e.child.Resolved()
++}
++
++// String implements sql.Expression
++func (e *castExpression) String() string {
++	return e.child.String()
++}
++
++// Type implements sql.Expression
++func (e *castExpression) Type(ctx *sql.Context) sql.Type {
++	return e.targetType
++}
++
++// IsNullable implements sql.Expression
++func (e *castExpression) IsNullable(ctx *sql.Context) bool {
++	return e.child.IsNullable(ctx)
++}
++
++// Eval implements sql.Expression
++func (e *castExpression) Eval(ctx *sql.Context, row sql.Row) (interface{}, error) {
++	val, err := e.child.Eval(ctx, row)
++	if err != nil {
++		return nil, err
++	}
++	if val == nil {
++		return nil, nil
++	}
++	return e.cast.Eval(ctx, val, e.sourceType, e.targetType)
++}
++
++// Children implements sql.Expression
++func (e *castExpression) Children() []sql.Expression {
++	return []sql.Expression{e.child}
++}
++
++// WithChildren implements sql.Expression
++func (e *castExpression) WithChildren(ctx *sql.Context, children ...sql.Expression) (sql.Expression, error) {
++	if len(children) != 1 {
++		return nil, sql.ErrInvalidChildrenNumber.New(e, len(children), 1)
++	}
++	nc := *e
++	nc.child = children[0]
++	return &nc, nil
++}
++
++// aggregateWindowFunction adapts an aggregate function for use as a window function. Each frame's rows are fed into an
++// aggregation buffer, and the buffer's value is returned for the current row. Frames that only extend the previous
++// frame are computed incrementally, while all other frames recompute the buffer from scratch.
++type aggregateWindowFunction struct {
++	newBuffer func(ctx *sql.Context) (sql.AggregationBuffer, error)
++	framer    sql.WindowFramer
++	buffer    sql.AggregationBuffer
++	prevFrame sql.WindowInterval
++	valid     bool
++}
++
++var _ sql.WindowFunction = (*aggregateWindowFunction)(nil)
++
++// newAggregateWindowFunction creates the window function for the aggregate function given.
++func newAggregateWindowFunction(ctx *sql.Context, agg *CompiledAggregateFunction) (sql.WindowFunction, error) {
++	fn := &aggregateWindowFunction{
++		newBuffer: func(ctx *sql.Context) (sql.AggregationBuffer, error) {
++			return agg.NewBuffer(ctx)
++		},
++	}
++	return fn.WithWindow(ctx, agg.window)
++}
++
++// WithWindow returns a copy of the window function with the frame of the given window definition, if one is set.
++func (a *aggregateWindowFunction) WithWindow(ctx *sql.Context, w *sql.WindowDefinition) (sql.WindowFunction, error) {
++	na := *a
++	if w != nil && w.Frame != nil {
++		framer, err := w.Frame.NewFramer(w)
++		if err != nil {
++			return nil, err
++		}
++		na.framer = framer
++	}
++	return &na, nil
++}
++
++// Dispose implements sql.WindowFunction
++func (a *aggregateWindowFunction) Dispose(ctx *sql.Context) {
++	a.buffer = nil
++	a.valid = false
++}
++
++// DefaultFramer returns the frame to use when the window definition does not specify one, which matches the frame that
++// the engine uses for aggregate window functions: the running frame from the start of the partition to the current
++// row.
++func (a *aggregateWindowFunction) DefaultFramer() sql.WindowFramer {
++	if a.framer != nil {
++		return a.framer
++	}
++	return aggregation.NewUnboundedPrecedingToCurrentRowFramer()
++}
++
++// StartPartition implements sql.WindowFunction
++func (a *aggregateWindowFunction) StartPartition(ctx *sql.Context, interval sql.WindowInterval, buffer sql.WindowBuffer) error {
++	a.Dispose(ctx)
++	return nil
++}
++
++// Compute implements sql.WindowFunction
++func (a *aggregateWindowFunction) Compute(ctx *sql.Context, interval sql.WindowInterval, buf sql.WindowBuffer) (interface{}, error) {
++	switch {
++	case !a.valid || interval.Start != a.prevFrame.Start || interval.End < a.prevFrame.End:
++		buffer, err := a.newBuffer(ctx)
++		if err != nil {
++			return nil, err
++		}
++		a.buffer = buffer
++		for i := interval.Start; i < interval.End; i++ {
++			if err := buffer.Update(ctx, buf[i]); err != nil {
++				return nil, err
++			}
++		}
++	case interval.End > a.prevFrame.End:
++		for i := a.prevFrame.End; i < interval.End; i++ {
++			if err := a.buffer.Update(ctx, buf[i]); err != nil {
++				return nil, err
++			}
++		}
++	}
++	a.prevFrame = interval
++	a.valid = true
++	return a.buffer.Eval(ctx)
++}
+diff -ruN /opt/pristine/workspace/doltgresql/server/functions/framework/catalog.go ./server/functions/framework/catalog.go
+--- /opt/pristine/workspace/doltgresql/server/functions/framework/catalog.go	2026-10-29 01:05:50.000000000 +0000
++++ ./server/functions/framework/catalog.go	2026-10-29 20:47:00.000000000 +0000
+@@ -34,6 +34,9 @@
+ // AggregateCatalog contains all of the PostgreSQL aggregate functions.
+ var AggregateCatalog = map[string][]AggregateFunctionInterface{}
+ 
++// WindowCatalog contains all of the PostgreSQL window functions.
++var WindowCatalog = map[string][]WindowFunctionInterface{}
++
+ // initializedFunctions simply states whether Initialize has been called yet.
+ var initializedFunctions = false
+ 
+@@ -112,8 +115,10 @@
+ 	analyzer.ExternalFunctionProvider = &FunctionProvider{}
+ 	replaceGmsBuiltIns()
+ 	validateFunctions()
++	validateWindowFunctions()
+ 	compileFunctions()
+ 	compileAggs()
++	compileWindowFunctions()
+ }
+ 
+ // replaceGmsBuiltIns replaces all GMS built-ins that have conflicting names with PostgreSQL functions.
+@@ -122,6 +127,12 @@
+ 	for name := range Catalog {
+ 		functionNames[strings.ToLower(name)] = struct{}{}
+ 	}
++	for name := range AggregateCatalog {
++		functionNames[strings.ToLower(name)] = struct{}{}
++	}
++	for name := range WindowCatalog {
++		functionNames[strings.ToLower(name)] = struct{}{}
++	}
+ 	var newBuiltIns []sql.Function
+ 	for _, f := range function.BuiltIns {
+ 		if _, ok := functionNames[strings.ToLower(f.FunctionName())]; !ok {
+diff -ruN /opt/pristine/workspace/doltgresql/server/functions/framework/compiled_aggregate_function.go ./server/functions/framework/compiled_aggregate_function.go
+--- /opt/pristine/workspace/doltgresql/server/functions/framework/compiled_aggregate_function.go	2026-10-29 01:05:50.000000000 +0000
++++ ./server/functions/framework/compiled_aggregate_function.go	2026-10-29 22:21:10.000000000 +0000
+@@ -20,6 +20,9 @@
+ 	cerrors "github.com/cockroachdb/errors"
+ 	"github.com/dolthub/go-mysql-server/sql"
+ 	"github.com/dolthub/go-mysql-server/sql/expression"
++	"github.com/dolthub/go-mysql-server/sql/transform"
++
++	"github.com/dolthub/doltgresql/core/id"
+ )
+ 
+ // AggregateFunction is an expression that represents CompiledAggregateFunction
+@@ -35,6 +38,7 @@
+ type CompiledAggregateFunction struct {
+ 	*CompiledFunction
+ 	aggId     sql.ColumnId
++	window    *sql.WindowDefinition
+ 	newBuffer NewBufferFn
+ }
+ 
+@@ -62,14 +66,47 @@
+ 	return nil, cerrors.New("Eval should not be called on CompiledAggregateFunction")
+ }
+ 
++// Children implements the interface sql.Expression. The window's partition and order by expressions are included
++// when a window is present, so that they are visible to the analyzer.
++func (c *CompiledAggregateFunction) Children() []sql.Expression {
++	return append(c.window.ToExpressions(), c.Arguments...)
++}
++
++// Resolved implements the interface sql.Expression.
++func (c *CompiledAggregateFunction) Resolved() bool {
++	return c.CompiledFunction.Resolved() && windowResolved(c.window)
++}
++
++// String implements the interface sql.Expression.
++func (c *CompiledAggregateFunction) String() string {
++	sb := strings.Builder{}
++	sb.WriteString(c.CompiledFunction.String())
++	if c.window != nil {
++		sb.WriteString(" ")
++		sb.WriteString(c.window.String())
++	}
++	return sb.String()
++}
++
+ // WithChildren implements the interface sql.Expression.
+ func (c *CompiledAggregateFunction) WithChildren(ctx *sql.Context, children ...sql.Expression) (sql.Expression, error) {
+-	if len(children) != len(c.Arguments) {
+-		return nil, sql.ErrInvalidChildrenNumber.New(len(children), len(c.Arguments))
++	if len(children) != len(c.Arguments)+len(c.window.ToExpressions()) {
++		return nil, sql.ErrInvalidChildrenNumber.New(len(children), len(c.Arguments)+len(c.window.ToExpressions()))
++	}
++
++	// The window's partition and order by expressions may be replaced by the analyzer, so we always read them from the
++	// children given if a window is present.
++	numWindowExprs := len(c.window.ToExpressions())
++	window, err := c.window.FromExpressions(ctx, children[:numWindowExprs])
++	if err != nil {
++		return nil, err
+ 	}
++	arguments := children[numWindowExprs:]
+ 
+ 	// We have to re-resolve here, since the change in children may require it (e.g. we have more type info than we did)
+-	return newCompiledAggregateFunctionInternal(ctx, c.Name, children, c.overloads, c.fnOverloads, c.newBuffer), nil
++	agg := newCompiledAggregateFunctionInternal(ctx, c.Name, arguments, c.overloads, c.fnOverloads, c.newBuffer)
++	agg.window = window
++	return agg, nil
+ }
+ 
+ // SetStatementRunner implements the interface analyzer.Interpreter.
+@@ -97,37 +134,90 @@
+ 		sb.WriteString(sql.DebugString(ctx, param))
+ 	}
+ 	sb.WriteString(")")
++	if c.window != nil {
++		sb.WriteString(" ")
++		sb.WriteString(sql.DebugString(ctx, c.window))
++	}
+ 	return sb.String()
+ }
+ 
+-// NewBuffer implements the interface sql.Aggregation.
++// NewBuffer implements the interface sql.Aggregation. The buffer is created from the overload that was resolved for
++// the arguments given, which ensures that functions with multiple overloads use the buffer matching their argument
++// types.
+ func (c *CompiledAggregateFunction) NewBuffer(ctx *sql.Context) (sql.AggregationBuffer, error) {
+-	return c.newBuffer(c.Arguments)
++	args, err := cloneExpressions(ctx, c.argumentsWithCasts())
++	if err != nil {
++		return nil, err
++	}
++	if aggFunction, ok := c.overload.Function().(AggregateFunctionInterface); ok {
++		return aggFunction.NewBuffer(args)
++	}
++	// TODO: remove this fallback once all aggregate functions provide a buffer through their overloads
++	return c.newBuffer(args)
+ }
+ 
+-// Id implements the interface sql.Aggregation.
+-func (c *CompiledAggregateFunction) Id() sql.ColumnId {
+-	return c.aggId
++// cloneExpressions returns a clone of each expression given, so that the state of an expression (such as the cache of
++// seen values that DISTINCT expressions use) is not shared between the buffers of multiple groups.
++func cloneExpressions(ctx *sql.Context, exprs []sql.Expression) ([]sql.Expression, error) {
++	cloned := make([]sql.Expression, len(exprs))
++	for i, expr := range exprs {
++		newExpr, err := transform.Clone(ctx, expr)
++		if err != nil {
++			return nil, err
++		}
++		cloned[i] = newExpr
++	}
++	return cloned, nil
+ }
+ 
+-// WithId implements the interface sql.Aggregation.
+-func (c *CompiledAggregateFunction) WithId(id sql.ColumnId) sql.IdExpression {
++// argumentsWithCasts returns the arguments of this function, wrapping each one that requires a cast in an expression
++// that applies the cast. This ensures that the aggregation buffer always sees the argument in the type that the
++// resolved overload expects.
++func (c *CompiledAggregateFunction) argumentsWithCasts() []sql.Expression {
++	args := make([]sql.Expression, len(c.Arguments))
++	for i, arg := range c.Arguments {
++		needsCast := i < len(c.overload.casts) && c.overload.casts[i].ID.IsValid() &&
++			(c.overload.casts[i].Function != id.NullFunction || c.overload.casts[i].BuiltIn != nil || c.overload.casts[i].UseInOut)
++		if needsCast {
++			args[i] = &castExpression{
++				child:      arg,
++				cast:       c.overload.casts[i],
++				sourceType: c.originalTypes[i],
++				targetType: c.overload.params.paramTypes[i],
++			}
++		} else {
++			args[i] = arg
++		}
++	}
++	return args
++}
++
++// Window implements the interface sql.WindowAdaptableExpression.
++func (c *CompiledAggregateFunction) Window() *sql.WindowDefinition {
++	return c.window
++}
++
++// WithWindow implements the interface sql.WindowAdaptableExpression.
++func (c *CompiledAggregateFunction) WithWindow(ctx *sql.Context, window *sql.WindowDefinition) sql.WindowAdaptableExpression {
+ 	nc := *c
+-	nc.aggId = id
++	nc.window = window
+ 	return &nc
+ }
+ 
+-// NewWindowFunction implements the interface sql.WindowAdaptableExpression.
++// NewWindowFunction implements the interface sql.WindowAdaptableExpression. Aggregates may be used as window
++// functions, in which case the rows of each frame are fed into an aggregation buffer.
+ func (c *CompiledAggregateFunction) NewWindowFunction(ctx *sql.Context) (sql.WindowFunction, error) {
+-	panic("windows are not implemented yet")
++	return newAggregateWindowFunction(ctx, c)
+ }
+ 
+-// WithWindow implements the interface sql.WindowAdaptableExpression.
+-func (c *CompiledAggregateFunction) WithWindow(ctx *sql.Context, window *sql.WindowDefinition) sql.WindowAdaptableExpression {
+-	panic("windows are not implemented yet")
++// WithId implements the interface sql.Aggregation.
++func (c *CompiledAggregateFunction) WithId(id sql.ColumnId) sql.IdExpression {
++	nc := *c
++	nc.aggId = id
++	return &nc
+ }
+ 
+-// Window implements the interface sql.WindowAdaptableExpression.
+-func (c *CompiledAggregateFunction) Window() *sql.WindowDefinition {
+-	panic("windows are not implemented yet")
++// Id implements the interface sql.Aggregation.
++func (c *CompiledAggregateFunction) Id() sql.ColumnId {
++	return c.aggId
+ }
+diff -ruN /opt/pristine/workspace/doltgresql/server/functions/framework/compiled_catalog.go ./server/functions/framework/compiled_catalog.go
+--- /opt/pristine/workspace/doltgresql/server/functions/framework/compiled_catalog.go	2026-10-29 01:05:50.000000000 +0000
++++ ./server/functions/framework/compiled_catalog.go	2026-10-29 22:31:27.000000000 +0000
+@@ -31,7 +31,11 @@
+ 		if err != nil {
+ 			return nil, false, err
+ 		}
+-		return expr.(*CompiledFunction), true, nil
++		if cf, ok := expr.(*CompiledFunction); ok {
++			return cf, true, nil
++		}
++		// Aggregate and window functions compile into their own expression types
++		return nil, false, nil
+ 	}
+ 	return nil, false, nil
+ }
+diff -ruN /opt/pristine/workspace/doltgresql/server/functions/framework/compiled_function.go ./server/functions/framework/compiled_function.go
+--- /opt/pristine/workspace/doltgresql/server/functions/framework/compiled_function.go	2026-10-29 01:05:50.000000000 +0000
++++ ./server/functions/framework/compiled_function.go	2026-10-29 21:23:18.000000000 +0000
+@@ -98,6 +98,7 @@
+ 		c.stashedErr = err
+ 		return c
+ 	}
++
+ 	// If we do not receive an overload, then the parameters given did not result in a valid match
+ 	if !overload.Valid() {
+ 		if isOperator {
+diff -ruN /opt/pristine/workspace/doltgresql/server/functions/framework/compiled_window_function.go ./server/functions/framework/compiled_window_function.go
+--- /opt/pristine/workspace/doltgresql/server/functions/framework/compiled_window_function.go	1970-01-01 00:00:00.000000000 +0000
++++ ./server/functions/framework/compiled_window_function.go	2026-10-29 21:20:32.000000000 +0000
+@@ -0,0 +1,202 @@
++// Copyright 2025 Dolthub, Inc.
++//
++// Licensed under the Apache License, Version 2.0 (the "License");
++// you may not use this file except in compliance with the License.
++// You may obtain a copy of the License at
++//
++//     http://www.apache.org/licenses/LICENSE-2.0
++//
++// Unless required by applicable law or agreed to in writing, software
++// distributed under the License is distributed on an "AS IS" BASIS,
++// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++// See the License for the specific language governing permissions and
++// limitations under the License.
++
++package framework
++
++import (
++	"strings"
++
++	"github.com/dolthub/go-mysql-server/sql"
++	"github.com/dolthub/go-mysql-server/sql/expression"
++	"github.com/dolthub/go-mysql-server/sql/transform"
++)
++
++// CompiledWindowFunction is an expression that represents a fully-analyzed PostgreSQL window function, meaning that it
++// may only be evaluated as part of a window specification.
++type CompiledWindowFunction struct {
++	*CompiledFunction
++	window *sql.WindowDefinition
++	id     sql.ColumnId
++}
++
++var _ sql.FunctionExpression = (*CompiledWindowFunction)(nil)
++var _ sql.WindowAggregation = (*CompiledWindowFunction)(nil)
++var _ sql.WindowAdaptableExpression = (*CompiledWindowFunction)(nil)
++var _ Function = (*CompiledWindowFunction)(nil)
++
++// NewCompiledWindowFunction returns a newly compiled window function.
++func NewCompiledWindowFunction(ctx *sql.Context, name string, args []sql.Expression, functions *Overloads) *CompiledWindowFunction {
++	return newCompiledWindowFunction(ctx, name, args, functions, functions.overloadsForParams(len(args)))
++}
++
++// newCompiledWindowFunction returns a newly compiled window function, using the overloads given.
++func newCompiledWindowFunction(ctx *sql.Context, name string, args []sql.Expression, overloads *Overloads, fnOverloads []Overload) *CompiledWindowFunction {
++	return &CompiledWindowFunction{
++		CompiledFunction: newCompiledFunctionInternal(ctx, name, args, overloads, fnOverloads, false, nil),
++	}
++}
++
++// SetStatementRunner implements the interface analyzer.Interpreter. This must be overridden from the embedded
++// CompiledFunction, as the embedded implementation returns a plain CompiledFunction, which would lose the window
++// function's state.
++func (c *CompiledWindowFunction) SetStatementRunner(ctx *sql.Context, runner sql.StatementRunner) sql.Expression {
++	nc := *c
++	nc.CompiledFunction = c.CompiledFunction.SetStatementRunner(ctx, runner).(*CompiledFunction)
++	return &nc
++}
++
++// Eval implements the interface sql.Expression. Window functions may only be evaluated as part of a window, so this
++// will always return an error.
++func (c *CompiledWindowFunction) Eval(ctx *sql.Context, row sql.Row) (interface{}, error) {
++	return nil, sql.ErrWindowUnsupported.New(c.Name)
++}
++
++// Resolved implements the interface sql.Expression.
++func (c *CompiledWindowFunction) Resolved() bool {
++	return c.CompiledFunction.Resolved() && windowResolved(c.window)
++}
++
++// windowResolved returns whether all expressions within the window definition are resolved.
++func windowResolved(window *sql.WindowDefinition) bool {
++	if window == nil {
++		return true
++	}
++	return expression.ExpressionsResolved(window.ToExpressions()...)
++}
++
++// Children implements the interface sql.Expression. The window's partition and order expressions are included, so
++// that they are visible to the analyzer.
++func (c *CompiledWindowFunction) Children() []sql.Expression {
++	return append(c.window.ToExpressions(), c.Arguments...)
++}
++
++// WithChildren implements the interface sql.Expression.
++func (c *CompiledWindowFunction) WithChildren(ctx *sql.Context, children ...sql.Expression) (sql.Expression, error) {
++	numWindowExprs := len(c.window.ToExpressions())
++	if len(children) < numWindowExprs {
++		return nil, sql.ErrInvalidChildrenNumber.New(c, len(children), numWindowExprs+len(c.Arguments))
++	}
++	window, err := c.window.FromExpressions(ctx, children[:numWindowExprs])
++	if err != nil {
++		return nil, err
++	}
++	args := children[numWindowExprs:]
++	if len(args) != len(c.Arguments) {
++		return nil, sql.ErrInvalidChildrenNumber.New(c, len(children), numWindowExprs+len(c.Arguments))
++	}
++	nc := newCompiledWindowFunction(ctx, c.Name, args, c.overloads, c.fnOverloads)
++	nc.window = window
++	nc.id = c.id
++	return nc, nil
++}
++
++// String implements the interface sql.Expression.
++func (c *CompiledWindowFunction) String() string {
++	sb := strings.Builder{}
++	sb.WriteString(c.CompiledFunction.String())
++	if c.window != nil {
++		sb.WriteString(" ")
++		sb.WriteString(c.window.String())
++	}
++	return sb.String()
++}
++
++// DebugString implements the interface sql.Expression.
++func (c *CompiledWindowFunction) DebugString(ctx *sql.Context) string {
++	sb := strings.Builder{}
++	sb.WriteString(c.Name)
++	sb.WriteString("(")
++	for i, arg := range c.Arguments {
++		if i > 0 {
++			sb.WriteString(", ")
++		}
++		if alias, ok := arg.(*expression.Alias); ok {
++			arg = alias.Child
++		}
++		sb.WriteString(sql.DebugString(ctx, arg))
++	}
++	sb.WriteString(")")
++	if c.window != nil {
++		sb.WriteString(" ")
++		sb.WriteString(sql.DebugString(ctx, c.window))
++	}
++	return sb.String()
++}
++
++// IsNullable implements the interface sql.Expression.
++func (c *CompiledWindowFunction) IsNullable(ctx *sql.Context) bool {
++	// Window functions may return NULL for rows where the frame does not contain a value, so we always report the
++	// conservative answer here.
++	return true
++}
++
++// CollationCoercibility implements the interface sql.CollationCoercible.
++func (c *CompiledWindowFunction) CollationCoercibility(ctx *sql.Context) (collation sql.CollationID, coercibility byte) {
++	if len(c.Arguments) > 0 {
++		return sql.GetCoercibility(ctx, c.Arguments[0])
++	}
++	return sql.Collation_binary, 5
++}
++
++// Id implements the interface sql.IdExpression.
++func (c *CompiledWindowFunction) Id() sql.ColumnId {
++	return c.id
++}
++
++// WithId implements the interface sql.IdExpression.
++func (c *CompiledWindowFunction) WithId(id sql.ColumnId) sql.IdExpression {
++	nc := *c
++	nc.id = id
++	return &nc
++}
++
++// Window implements the interface sql.WindowAdaptableExpression.
++func (c *CompiledWindowFunction) Window() *sql.WindowDefinition {
++	return c.window
++}
++
++// WithWindow implements the interface sql.WindowAdaptableExpression.
++func (c *CompiledWindowFunction) WithWindow(ctx *sql.Context, window *sql.WindowDefinition) sql.WindowAdaptableExpression {
++	nc := *c
++	nc.window = window
++	return &nc
++}
++
++// NewWindowFunction implements the interface sql.WindowAdaptableExpression.
++func (c *CompiledWindowFunction) NewWindowFunction(ctx *sql.Context) (sql.WindowFunction, error) {
++	windowFunction, err := windowFunctionFromOverload(c.overload.Function())
++	if err != nil {
++		return nil, err
++	}
++	args := make([]sql.Expression, len(c.Arguments))
++	for i, arg := range c.Arguments {
++		cloned, err := transform.Clone(ctx, arg)
++		if err != nil {
++			return nil, err
++		}
++		args[i] = cloned
++	}
++	fn, err := windowFunction.NewWindowFunction(ctx, args, c.window)
++	if err != nil {
++		return nil, err
++	}
++	// The executable window function may need the window definition to derive its default frame, which is done through
++	// the optional WithWindow method.
++	if withWindow, ok := fn.(interface {
++		WithWindow(*sql.Context, *sql.WindowDefinition) (sql.WindowFunction, error)
++	}); ok {
++		return withWindow.WithWindow(ctx, c.window)
++	}
++	return fn, nil
++}
+diff -ruN /opt/pristine/workspace/doltgresql/server/functions/framework/window.go ./server/functions/framework/window.go
+--- /opt/pristine/workspace/doltgresql/server/functions/framework/window.go	1970-01-01 00:00:00.000000000 +0000
++++ ./server/functions/framework/window.go	2026-10-29 21:03:00.000000000 +0000
+@@ -0,0 +1,331 @@
++// Copyright 2025 Dolthub, Inc.
++//
++// Licensed under the Apache License, Version 2.0 (the "License");
++// you may not use this file except in compliance with the License.
++// You may obtain a copy of the License at
++//
++//     http://www.apache.org/licenses/LICENSE-2.0
++//
++// Unless required by applicable law or agreed to in writing, software
++// distributed under the License is distributed on an "AS IS" BASIS,
++// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++// See the License for the specific language governing permissions and
++// limitations under the License.
++
++package framework
++
++import (
++	"strings"
++
++	"github.com/cockroachdb/errors"
++	"github.com/dolthub/go-mysql-server/sql"
++	"github.com/dolthub/go-mysql-server/sql/expression/function"
++
++	"github.com/dolthub/doltgresql/core/id"
++	pgtypes "github.com/dolthub/doltgresql/server/types"
++)
++
++// NewWindowFunctionFn creates the executable form of a window function from the arguments given and the window
++// definition that the function is being applied to.
++type NewWindowFunctionFn func(ctx *sql.Context, args []sql.Expression, window *sql.WindowDefinition) (sql.WindowFunction, error)
++
++// WindowFunctionInterface is an interface for PostgreSQL window functions.
++type WindowFunctionInterface interface {
++	FunctionInterface
++	// NewWindowFunction creates the executable window function for the arguments given.
++	NewWindowFunction(ctx *sql.Context, args []sql.Expression, window *sql.WindowDefinition) (sql.WindowFunction, error)
++}
++
++// WindowFunction0 is a window function that does not take any parameters.
++type WindowFunction0 struct {
++	Name               string
++	Return             *pgtypes.DoltgresType
++	IsNonDeterministic bool
++	Strict             bool
++	NewWindowFunc      NewWindowFunctionFn
++}
++
++// WindowFunction1 is a window function that takes one parameter. The parameter and return types are passed into the
++// NewWindowFunc function when the parameter (and possibly return type) is a polymorphic type. The return type is
++// the last type in the array.
++type WindowFunction1 struct {
++	Name               string
++	Return             *pgtypes.DoltgresType
++	Parameters         [1]*pgtypes.DoltgresType
++	Variadic           bool
++	IsNonDeterministic bool
++	Strict             bool
++	NewWindowFunc      NewWindowFunctionFn
++}
++
++// WindowFunction2 is a window function that takes two parameters. The parameter and return types are passed into the
++// NewWindowFunc function when the parameters (and possibly return type) have at least one polymorphic type. The
++// return type is the last type in the array.
++type WindowFunction2 struct {
++	Name               string
++	Return             *pgtypes.DoltgresType
++	Parameters         [2]*pgtypes.DoltgresType
++	Variadic           bool
++	IsNonDeterministic bool
++	Strict             bool
++	NewWindowFunc      NewWindowFunctionFn
++}
++
++// WindowFunction3 is a window function that takes three parameters. The parameter and return types are passed into the
++// NewWindowFunc function when the parameters (and possibly return type) have at least one polymorphic type. The
++// return type is the last type in the array.
++type WindowFunction3 struct {
++	Name               string
++	Return             *pgtypes.DoltgresType
++	Parameters         [3]*pgtypes.DoltgresType
++	Variadic           bool
++	IsNonDeterministic bool
++	Strict             bool
++	NewWindowFunc      NewWindowFunctionFn
++}
++
++var _ WindowFunctionInterface = WindowFunction0{}
++var _ WindowFunctionInterface = WindowFunction1{}
++var _ WindowFunctionInterface = WindowFunction2{}
++var _ WindowFunctionInterface = WindowFunction3{}
++
++// GetName implements the WindowFunctionInterface interface.
++func (f WindowFunction0) GetName() string { return f.Name }
++
++// GetReturn implements the WindowFunctionInterface interface.
++func (f WindowFunction0) GetReturn() *pgtypes.DoltgresType { return f.Return }
++
++// GetParameters implements the WindowFunctionInterface interface.
++func (f WindowFunction0) GetParameters() []*pgtypes.DoltgresType { return nil }
++
++// VariadicIndex implements the WindowFunctionInterface interface.
++func (f WindowFunction0) VariadicIndex() int { return -1 }
++
++// GetExpectedParameterCount implements the WindowFunctionInterface interface.
++func (f WindowFunction0) GetExpectedParameterCount() int { return 0 }
++
++// NonDeterministic implements the WindowFunctionInterface interface.
++func (f WindowFunction0) NonDeterministic() bool { return f.IsNonDeterministic }
++
++// IsCVariadic implements the WindowFunctionInterface interface.
++func (f WindowFunction0) IsCVariadic() bool { return false }
++
++// IsStrict implements the WindowFunctionInterface interface.
++func (f WindowFunction0) IsStrict() bool { return f.Strict }
++
++// IsSRF implements the WindowFunctionInterface interface.
++func (f WindowFunction0) IsSRF() bool { return false }
++
++// InternalID implements the WindowFunctionInterface interface.
++func (f WindowFunction0) InternalID() id.Id {
++	return id.NewFunction("pg_catalog", f.Name).AsId()
++}
++
++// enforceInterfaceInheritance implements the WindowFunctionInterface interface.
++func (f WindowFunction0) enforceInterfaceInheritance(error) {}
++
++// NewWindowFunction implements the WindowFunctionInterface interface.
++func (f WindowFunction0) NewWindowFunction(ctx *sql.Context, args []sql.Expression, window *sql.WindowDefinition) (sql.WindowFunction, error) {
++	return f.NewWindowFunc(ctx, args, window)
++}
++
++// GetName implements the WindowFunctionInterface interface.
++func (f WindowFunction1) GetName() string { return f.Name }
++
++// GetReturn implements the WindowFunctionInterface interface.
++func (f WindowFunction1) GetReturn() *pgtypes.DoltgresType { return f.Return }
++
++// GetParameters implements the WindowFunctionInterface interface.
++func (f WindowFunction1) GetParameters() []*pgtypes.DoltgresType { return f.Parameters[:] }
++
++// VariadicIndex implements the WindowFunctionInterface interface.
++func (f WindowFunction1) VariadicIndex() int {
++	if f.Variadic {
++		return 0
++	}
++	return -1
++}
++
++// GetExpectedParameterCount implements the WindowFunctionInterface interface.
++func (f WindowFunction1) GetExpectedParameterCount() int { return 1 }
++
++// NonDeterministic implements the WindowFunctionInterface interface.
++func (f WindowFunction1) NonDeterministic() bool { return f.IsNonDeterministic }
++
++// IsCVariadic implements the WindowFunctionInterface interface.
++func (f WindowFunction1) IsCVariadic() bool { return false }
++
++// IsStrict implements the WindowFunctionInterface interface.
++func (f WindowFunction1) IsStrict() bool { return f.Strict }
++
++// IsSRF implements the WindowFunctionInterface interface.
++func (f WindowFunction1) IsSRF() bool { return false }
++
++// InternalID implements the WindowFunctionInterface interface.
++func (f WindowFunction1) InternalID() id.Id {
++	return id.NewFunction("pg_catalog", f.Name, f.Parameters[0].ID).AsId()
++}
++
++// enforceInterfaceInheritance implements the WindowFunctionInterface interface.
++func (f WindowFunction1) enforceInterfaceInheritance(error) {}
++
++// NewWindowFunction implements the WindowFunctionInterface interface.
++func (f WindowFunction1) NewWindowFunction(ctx *sql.Context, args []sql.Expression, window *sql.WindowDefinition) (sql.WindowFunction, error) {
++	return f.NewWindowFunc(ctx, args, window)
++}
++
++// GetName implements the WindowFunctionInterface interface.
++func (f WindowFunction2) GetName() string { return f.Name }
++
++// GetReturn implements the WindowFunctionInterface interface.
++func (f WindowFunction2) GetReturn() *pgtypes.DoltgresType { return f.Return }
++
++// GetParameters implements the WindowFunctionInterface interface.
++func (f WindowFunction2) GetParameters() []*pgtypes.DoltgresType { return f.Parameters[:] }
++
++// VariadicIndex implements the WindowFunctionInterface interface.
++func (f WindowFunction2) VariadicIndex() int {
++	if f.Variadic {
++		return 1
++	}
++	return -1
++}
++
++// GetExpectedParameterCount implements the WindowFunctionInterface interface.
++func (f WindowFunction2) GetExpectedParameterCount() int { return 2 }
++
++// NonDeterministic implements the WindowFunctionInterface interface.
++func (f WindowFunction2) NonDeterministic() bool { return f.IsNonDeterministic }
++
++// IsCVariadic implements the WindowFunctionInterface interface.
++func (f WindowFunction2) IsCVariadic() bool { return false }
++
++// IsStrict implements the WindowFunctionInterface interface.
++func (f WindowFunction2) IsStrict() bool { return f.Strict }
++
++// IsSRF implements the WindowFunctionInterface interface.
++func (f WindowFunction2) IsSRF() bool { return false }
++
++// InternalID implements the WindowFunctionInterface interface.
++func (f WindowFunction2) InternalID() id.Id {
++	return id.NewFunction("pg_catalog", f.Name, f.Parameters[0].ID, f.Parameters[1].ID).AsId()
++}
++
++// enforceInterfaceInheritance implements the WindowFunctionInterface interface.
++func (f WindowFunction2) enforceInterfaceInheritance(error) {}
++
++// NewWindowFunction implements the WindowFunctionInterface interface.
++func (f WindowFunction2) NewWindowFunction(ctx *sql.Context, args []sql.Expression, window *sql.WindowDefinition) (sql.WindowFunction, error) {
++	return f.NewWindowFunc(ctx, args, window)
++}
++
++// GetName implements the WindowFunctionInterface interface.
++func (f WindowFunction3) GetName() string { return f.Name }
++
++// GetReturn implements the WindowFunctionInterface interface.
++func (f WindowFunction3) GetReturn() *pgtypes.DoltgresType { return f.Return }
++
++// GetParameters implements the WindowFunctionInterface interface.
++func (f WindowFunction3) GetParameters() []*pgtypes.DoltgresType { return f.Parameters[:] }
++
++// VariadicIndex implements the WindowFunctionInterface interface.
++func (f WindowFunction3) VariadicIndex() int {
++	if f.Variadic {
++		return 2
++	}
++	return -1
++}
++
++// GetExpectedParameterCount implements the WindowFunctionInterface interface.
++func (f WindowFunction3) GetExpectedParameterCount() int { return 3 }
++
++// NonDeterministic implements the WindowFunctionInterface interface.
++func (f WindowFunction3) NonDeterministic() bool { return f.IsNonDeterministic }
++
++// IsCVariadic implements the WindowFunctionInterface interface.
++func (f WindowFunction3) IsCVariadic() bool { return false }
++
++// IsStrict implements the WindowFunctionInterface interface.
++func (f WindowFunction3) IsStrict() bool { return f.Strict }
++
++// IsSRF implements the WindowFunctionInterface interface.
++func (f WindowFunction3) IsSRF() bool { return false }
++
++// InternalID implements the WindowFunctionInterface interface.
++func (f WindowFunction3) InternalID() id.Id {
++	return id.NewFunction("pg_catalog", f.Name, f.Parameters[0].ID, f.Parameters[1].ID, f.Parameters[2].ID).AsId()
++}
++
++// enforceInterfaceInheritance implements the WindowFunctionInterface interface.
++func (f WindowFunction3) enforceInterfaceInheritance(error) {}
++
++// NewWindowFunction implements the WindowFunctionInterface interface.
++func (f WindowFunction3) NewWindowFunction(ctx *sql.Context, args []sql.Expression, window *sql.WindowDefinition) (sql.WindowFunction, error) {
++	return f.NewWindowFunc(ctx, args, window)
++}
++
++// RegisterWindowFunction registers the given window function, so that it will be usable from a running server. This
++// should be called from within an init().
++func RegisterWindowFunction(f WindowFunctionInterface) {
++	if initializedFunctions {
++		panic("attempted to register a function after the init() phase")
++	}
++	name := strings.ToLower(f.GetName())
++	WindowCatalog[name] = append(WindowCatalog[name], f)
++}
++
++// IsRegisteredWindowFunction returns whether a window function with the given name has been registered. The name is
++// case-insensitive.
++func IsRegisteredWindowFunction(name string) bool {
++	_, ok := WindowCatalog[strings.ToLower(name)]
++	return ok
++}
++
++// validateWindowFunctions panics if any window functions are defined incorrectly or ambiguously.
++func validateWindowFunctions() {
++	for funcName, overloads := range WindowCatalog {
++		if err := validateFunction(funcName, convertToFunctionInterfaces(overloads)); err != nil {
++			panic(err)
++		}
++	}
++}
++
++// convertToFunctionInterfaces converts a slice of window functions into a slice of function interfaces, so that they
++// may be validated through the same path as scalar functions.
++func convertToFunctionInterfaces(overloads []WindowFunctionInterface) []FunctionInterface {
++	interfaces := make([]FunctionInterface, len(overloads))
++	for i, overload := range overloads {
++		interfaces[i] = overload
++	}
++	return interfaces
++}
++
++// compileWindowFunctions creates a CompiledWindowFunction for each overload of each window function in the catalog.
++func compileWindowFunctions() {
++	for funcName, overloads := range WindowCatalog {
++		overloadTree := NewOverloads()
++		for _, functionOverload := range overloads {
++			if err := overloadTree.Add(functionOverload); err != nil {
++				panic(err)
++			}
++		}
++		createFunc := func(ctx *sql.Context, params ...sql.Expression) (sql.Expression, error) {
++			return NewCompiledWindowFunction(ctx, funcName, params, overloadTree), nil
++		}
++		function.BuiltIns = append(function.BuiltIns, sql.FunctionN{
++			Name: funcName,
++			Fn:   createFunc,
++		})
++		compiledCatalog[funcName] = createFunc
++	}
++}
++
++// windowFunctionFromOverload returns the window function interface for the given function interface, or an error if
++// the function interface is not a window function.
++func windowFunctionFromOverload(f FunctionInterface) (WindowFunctionInterface, error) {
++	windowFunction, ok := f.(WindowFunctionInterface)
++	if !ok {
++		return nil, errors.Errorf("function `%s` is not a window function", f.GetName())
++	}
++	return windowFunction, nil
++}
+diff -ruN /opt/pristine/workspace/doltgresql/server/functions/window/init.go ./server/functions/window/init.go
+--- /opt/pristine/workspace/doltgresql/server/functions/window/init.go	1970-01-01 00:00:00.000000000 +0000
++++ ./server/functions/window/init.go	2026-10-29 21:00:17.000000000 +0000
+@@ -0,0 +1,218 @@
++// Copyright 2025 Dolthub, Inc.
++//
++// Licensed under the Apache License, Version 2.0 (the "License");
++// you may not use this file except in compliance with the License.
++// You may obtain a copy of the License at
++//
++//     http://www.apache.org/licenses/LICENSE-2.0
++//
++// Unless required by applicable law or agreed to in writing, software
++// distributed under the License is distributed on an "AS IS" BASIS,
++// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++// See the License for the specific language governing permissions and
++// limitations under the License.
++
++// Package window contains the implementations of PostgreSQL's window functions.
++package window
++
++import (
++	"github.com/dolthub/go-mysql-server/sql"
++
++	"github.com/dolthub/doltgresql/server/functions/framework"
++	pgtypes "github.com/dolthub/doltgresql/server/types"
++)
++
++// Init registers all window functions in this package.
++func Init() {
++	framework.RegisterWindowFunction(rowNumber)
++	framework.RegisterWindowFunction(rank)
++	framework.RegisterWindowFunction(denseRank)
++	framework.RegisterWindowFunction(percentRank)
++	framework.RegisterWindowFunction(cumeDist)
++	framework.RegisterWindowFunction(ntile)
++	framework.RegisterWindowFunction(lag)
++	framework.RegisterWindowFunction(lagOffset)
++	framework.RegisterWindowFunction(lagDefault)
++	framework.RegisterWindowFunction(lead)
++	framework.RegisterWindowFunction(leadOffset)
++	framework.RegisterWindowFunction(leadDefault)
++	framework.RegisterWindowFunction(firstValue)
++	framework.RegisterWindowFunction(lastValue)
++	framework.RegisterWindowFunction(nthValue)
++}
++
++// rowNumber represents the PostgreSQL row_number window function.
++var rowNumber = framework.WindowFunction0{
++	Name:   "row_number",
++	Return: pgtypes.Int64,
++	Strict: true,
++	NewWindowFunc: func(ctx *sql.Context, args []sql.Expression, window *sql.WindowDefinition) (sql.WindowFunction, error) {
++		return &rowNumberWindowFunction{}, nil
++	},
++}
++
++// rank represents the PostgreSQL rank window function.
++var rank = framework.WindowFunction0{
++	Name:   "rank",
++	Return: pgtypes.Int64,
++	Strict: true,
++	NewWindowFunc: func(ctx *sql.Context, args []sql.Expression, window *sql.WindowDefinition) (sql.WindowFunction, error) {
++		return &rankWindowFunction{kind: rankKindRank}, nil
++	},
++}
++
++// denseRank represents the PostgreSQL dense_rank window function.
++var denseRank = framework.WindowFunction0{
++	Name:   "dense_rank",
++	Return: pgtypes.Int64,
++	Strict: true,
++	NewWindowFunc: func(ctx *sql.Context, args []sql.Expression, window *sql.WindowDefinition) (sql.WindowFunction, error) {
++		return &rankWindowFunction{kind: rankKindDenseRank}, nil
++	},
++}
++
++// percentRank represents the PostgreSQL percent_rank window function.
++var percentRank = framework.WindowFunction0{
++	Name:   "percent_rank",
++	Return: pgtypes.Float64,
++	Strict: true,
++	NewWindowFunc: func(ctx *sql.Context, args []sql.Expression, window *sql.WindowDefinition) (sql.WindowFunction, error) {
++		return &rankWindowFunction{kind: rankKindPercentRank}, nil
++	},
++}
++
++// cumeDist represents the PostgreSQL cume_dist window function.
++var cumeDist = framework.WindowFunction0{
++	Name:   "cume_dist",
++	Return: pgtypes.Float64,
++	Strict: true,
++	NewWindowFunc: func(ctx *sql.Context, args []sql.Expression, window *sql.WindowDefinition) (sql.WindowFunction, error) {
++		return &rankWindowFunction{kind: rankKindCumeDist}, nil
++	},
++}
++
++// ntile represents the PostgreSQL ntile window function.
++var ntile = framework.WindowFunction1{
++	Name:       "ntile",
++	Return:     pgtypes.Int32,
++	Parameters: [1]*pgtypes.DoltgresType{pgtypes.Int32},
++	Strict:     true,
++	NewWindowFunc: func(ctx *sql.Context, args []sql.Expression, window *sql.WindowDefinition) (sql.WindowFunction, error) {
++		return &ntileWindowFunction{numBucketsExpr: args[0]}, nil
++	},
++}
++
++// lag represents the PostgreSQL lag window function.
++var lag = framework.WindowFunction1{
++	Name:       "lag",
++	Return:     pgtypes.AnyElement,
++	Parameters: [1]*pgtypes.DoltgresType{pgtypes.AnyElement},
++	Strict:     true,
++	NewWindowFunc: func(ctx *sql.Context, args []sql.Expression, window *sql.WindowDefinition) (sql.WindowFunction, error) {
++		return newLagLeadWindowFunction(args, true)
++	},
++}
++
++// lagOffset represents the PostgreSQL lag window function with an offset.
++var lagOffset = framework.WindowFunction2{
++	Name:       "lag",
++	Return:     pgtypes.AnyElement,
++	Parameters: [2]*pgtypes.DoltgresType{pgtypes.AnyElement, pgtypes.Int64},
++	Strict:     true,
++	NewWindowFunc: func(ctx *sql.Context, args []sql.Expression, window *sql.WindowDefinition) (sql.WindowFunction, error) {
++		return newLagLeadWindowFunction(args, true)
++	},
++}
++
++// lagDefault represents the PostgreSQL lag window function with an offset and a default value.
++var lagDefault = framework.WindowFunction3{
++	Name:       "lag",
++	Return:     pgtypes.AnyElement,
++	Parameters: [3]*pgtypes.DoltgresType{pgtypes.AnyElement, pgtypes.Int64, pgtypes.AnyElement},
++	Strict:     true,
++	NewWindowFunc: func(ctx *sql.Context, args []sql.Expression, window *sql.WindowDefinition) (sql.WindowFunction, error) {
++		return newLagLeadWindowFunction(args, true)
++	},
++}
++
++// lead represents the PostgreSQL lead window function.
++var lead = framework.WindowFunction1{
++	Name:       "lead",
++	Return:     pgtypes.AnyElement,
++	Parameters: [1]*pgtypes.DoltgresType{pgtypes.AnyElement},
++	Strict:     true,
++	NewWindowFunc: func(ctx *sql.Context, args []sql.Expression, window *sql.WindowDefinition) (sql.WindowFunction, error) {
++		return newLagLeadWindowFunction(args, false)
++	},
++}
++
++// leadOffset represents the PostgreSQL lead window function with an offset.
++var leadOffset = framework.WindowFunction2{
++	Name:       "lead",
++	Return:     pgtypes.AnyElement,
++	Parameters: [2]*pgtypes.DoltgresType{pgtypes.AnyElement, pgtypes.Int64},
++	Strict:     true,
++	NewWindowFunc: func(ctx *sql.Context, args []sql.Expression, window *sql.WindowDefinition) (sql.WindowFunction, error) {
++		return newLagLeadWindowFunction(args, false)
++	},
++}
++
++// leadDefault represents the PostgreSQL lead window function with an offset and a default value.
++var leadDefault = framework.WindowFunction3{
++	Name:       "lead",
++	Return:     pgtypes.AnyElement,
++	Parameters: [3]*pgtypes.DoltgresType{pgtypes.AnyElement, pgtypes.Int64, pgtypes.AnyElement},
++	Strict:     true,
++	NewWindowFunc: func(ctx *sql.Context, args []sql.Expression, window *sql.WindowDefinition) (sql.WindowFunction, error) {
++		return newLagLeadWindowFunction(args, false)
++	},
++}
++
++// firstValue represents the PostgreSQL first_value window function.
++var firstValue = framework.WindowFunction1{
++	Name:       "first_value",
++	Return:     pgtypes.AnyElement,
++	Parameters: [1]*pgtypes.DoltgresType{pgtypes.AnyElement},
++	Strict:     true,
++	NewWindowFunc: func(ctx *sql.Context, args []sql.Expression, window *sql.WindowDefinition) (sql.WindowFunction, error) {
++		return &valueWindowFunction{expr: args[0], kind: valueKindFirst}, nil
++	},
++}
++
++// lastValue represents the PostgreSQL last_value window function.
++var lastValue = framework.WindowFunction1{
++	Name:       "last_value",
++	Return:     pgtypes.AnyElement,
++	Parameters: [1]*pgtypes.DoltgresType{pgtypes.AnyElement},
++	Strict:     true,
++	NewWindowFunc: func(ctx *sql.Context, args []sql.Expression, window *sql.WindowDefinition) (sql.WindowFunction, error) {
++		return &valueWindowFunction{expr: args[0], kind: valueKindLast}, nil
++	},
++}
++
++// nthValue represents the PostgreSQL nth_value window function.
++var nthValue = framework.WindowFunction2{
++	Name:       "nth_value",
++	Return:     pgtypes.AnyElement,
++	Parameters: [2]*pgtypes.DoltgresType{pgtypes.AnyElement, pgtypes.Int32},
++	Strict:     true,
++	NewWindowFunc: func(ctx *sql.Context, args []sql.Expression, window *sql.WindowDefinition) (sql.WindowFunction, error) {
++		nth, err := literalToPositiveInt(args[1])
++		if err != nil {
++			return nil, err
++		}
++		return &valueWindowFunction{expr: args[0], nth: nth, kind: valueKindNth}, nil
++	},
++}
++
++// literalToPositiveInt returns the positive integer value of the literal expression given.
++func literalToPositiveInt(e sql.Expression) (int, error) {
++	n, err := literalToInt(e)
++	if err != nil {
++		return 0, err
++	}
++	if n < 1 {
++		return 0, sql.ErrInvalidArgument.New(e.String())
++	}
++	return n, nil
++}
+diff -ruN /opt/pristine/workspace/doltgresql/server/functions/window/window_functions.go ./server/functions/window/window_functions.go
+--- /opt/pristine/workspace/doltgresql/server/functions/window/window_functions.go	1970-01-01 00:00:00.000000000 +0000
++++ ./server/functions/window/window_functions.go	2026-10-29 21:00:51.000000000 +0000
+@@ -0,0 +1,417 @@
++// Copyright 2025 Dolthub, Inc.
++//
++// Licensed under the Apache License, Version 2.0 (the "License");
++// you may not use this file except in compliance with the License.
++// You may obtain a copy of the License at
++//
++//     http://www.apache.org/licenses/LICENSE-2.0
++//
++// Unless required by applicable law or agreed to in writing, software
++// distributed under the License is distributed on an "AS IS" BASIS,
++// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++// See the License for the specific language governing permissions and
++// limitations under the License.
++
++package window
++
++import (
++	"github.com/cockroachdb/apd/v3"
++	"github.com/dolthub/go-mysql-server/sql"
++	"github.com/dolthub/go-mysql-server/sql/expression"
++	"github.com/dolthub/go-mysql-server/sql/expression/function/aggregation"
++)
++
++// literalToInt extracts a non-negative integer from a literal expression, or returns an error if the expression is
++// not a literal containing an integer.
++func literalToInt(e sql.Expression) (int, error) {
++	// GMS's LiteralToInt handles the literal types that both GMS and Doltgres produce, as Doltgres wraps its values in
++	// GMS literals.
++	return expression.LiteralToInt(e)
++}
++
++// valueToInt converts an evaluated integer value to an int, or returns an error if the value is not an integer.
++func valueToInt(val any) (int, error) {
++	switch val := val.(type) {
++	case int:
++		return val, nil
++	case int8:
++		return int(val), nil
++	case int16:
++		return int(val), nil
++	case int32:
++		return int(val), nil
++	case int64:
++		return int(val), nil
++	case uint:
++		return int(val), nil
++	case uint8:
++		return int(val), nil
++	case uint16:
++		return int(val), nil
++	case uint32:
++		return int(val), nil
++	case uint64:
++		return int(val), nil
++	case *apd.Decimal:
++		if val.Form != apd.Finite {
++			return 0, sql.ErrInvalidArgument.New(val.String())
++		}
++		i, err := val.Int64()
++		if err != nil {
++			return 0, sql.ErrInvalidArgument.New(val.String())
++		}
++		return int(i), nil
++	default:
++		return 0, sql.ErrInvalidArgument.New(val)
++	}
++}
++
++// rowNumberWindowFunction is the executable form of the row_number window function.
++type rowNumberWindowFunction struct {
++	pos int
++}
++
++var _ sql.WindowFunction = (*rowNumberWindowFunction)(nil)
++
++// WithWindow implements sql.WindowFunction
++func (f *rowNumberWindowFunction) WithWindow(ctx *sql.Context, w *sql.WindowDefinition) (sql.WindowFunction, error) {
++	return f, nil
++}
++
++// Dispose implements sql.WindowFunction
++func (f *rowNumberWindowFunction) Dispose(ctx *sql.Context) {}
++
++// DefaultFramer implements sql.WindowFunction. row_number is evaluated for every row of the partition, so the frame
++// covers the entire partition.
++func (f *rowNumberWindowFunction) DefaultFramer() sql.WindowFramer {
++	return aggregation.NewPartitionFramer()
++}
++
++// StartPartition implements sql.WindowFunction
++func (f *rowNumberWindowFunction) StartPartition(ctx *sql.Context, interval sql.WindowInterval, buffer sql.WindowBuffer) error {
++	f.Dispose(ctx)
++	f.pos = 1
++	return nil
++}
++
++// Compute implements sql.WindowFunction
++func (f *rowNumberWindowFunction) Compute(ctx *sql.Context, interval sql.WindowInterval, buffer sql.WindowBuffer) (interface{}, error) {
++	if interval.End-interval.Start < 1 {
++		return nil, nil
++	}
++	defer func() { f.pos++ }()
++	return int64(f.pos), nil
++}
++
++// rankKind denotes the variant of the ranking window functions.
++type rankKind int
++
++const (
++	rankKindRank rankKind = iota
++	rankKindDenseRank
++	rankKindPercentRank
++	rankKindCumeDist
++)
++
++// rankWindowFunction is the executable form of the rank, dense_rank, percent_rank and cume_dist window functions. All
++// of them are evaluated over the peer groups of the partition, so they share a single implementation.
++type rankWindowFunction struct {
++	kind           rankKind
++	orderBy        []sql.Expression
++	partitionStart int
++	partitionEnd   int
++	// lastPeerStart tracks the start of the most recently seen peer group
++	lastPeerStart int
++	// denseRank counts the peer groups seen so far
++	denseRank int64
++}
++
++var _ sql.WindowFunction = (*rankWindowFunction)(nil)
++
++// WithWindow implements sql.WindowFunction
++func (f *rankWindowFunction) WithWindow(ctx *sql.Context, w *sql.WindowDefinition) (sql.WindowFunction, error) {
++	nf := *f
++	if w != nil {
++		nf.orderBy = w.OrderBy.ToExpressions()
++	}
++	return &nf, nil
++}
++
++// Dispose implements sql.WindowFunction
++func (f *rankWindowFunction) Dispose(ctx *sql.Context) {}
++
++// DefaultFramer implements sql.WindowFunction. The ranking functions are evaluated over the peer groups of the
++// entire partition, so the frame is derived from the window's ORDER BY clause.
++func (f *rankWindowFunction) DefaultFramer() sql.WindowFramer {
++	return aggregation.NewPeerGroupFramer(f.orderBy)
++}
++
++// StartPartition implements sql.WindowFunction
++func (f *rankWindowFunction) StartPartition(ctx *sql.Context, interval sql.WindowInterval, buffer sql.WindowBuffer) error {
++	f.Dispose(ctx)
++	f.partitionStart, f.partitionEnd = interval.Start, interval.End
++	f.lastPeerStart = -1
++	f.denseRank = 0
++	return nil
++}
++
++// Compute implements sql.WindowFunction. The interval given is the current row's peer group, meaning that the rows
++// before the interval are exactly those with a smaller ranking.
++func (f *rankWindowFunction) Compute(ctx *sql.Context, interval sql.WindowInterval, buffer sql.WindowBuffer) (interface{}, error) {
++	if interval.End-interval.Start < 1 {
++		return nil, nil
++	}
++	rowsInPartition := int64(f.partitionEnd - f.partitionStart)
++	if interval.Start != f.lastPeerStart {
++		f.lastPeerStart = interval.Start
++		f.denseRank++
++	}
++	switch f.kind {
++	case rankKindRank:
++		return int64(interval.Start-f.partitionStart) + 1, nil
++	case rankKindDenseRank:
++		return f.denseRank, nil
++	case rankKindPercentRank:
++		if rowsInPartition <= 1 {
++			return float64(0), nil
++		}
++		return float64(interval.Start-f.partitionStart) / float64(rowsInPartition-1), nil
++	case rankKindCumeDist:
++		if rowsInPartition == 0 {
++			return float64(0), nil
++		}
++		return float64(interval.End-f.partitionStart) / float64(rowsInPartition), nil
++	default:
++		panic("unknown rank function kind")
++	}
++}
++
++// ntileWindowFunction is the executable form of the ntile window function.
++type ntileWindowFunction struct {
++	numBucketsExpr sql.Expression
++	pos            int
++	bucketSize     int
++	bigBuckets     int
++	bucket         int
++}
++
++var _ sql.WindowFunction = (*ntileWindowFunction)(nil)
++
++// WithWindow implements sql.WindowFunction
++func (f *ntileWindowFunction) WithWindow(ctx *sql.Context, w *sql.WindowDefinition) (sql.WindowFunction, error) {
++	return f, nil
++}
++
++// Dispose implements sql.WindowFunction
++func (f *ntileWindowFunction) Dispose(ctx *sql.Context) {}
++
++// DefaultFramer implements sql.WindowFunction. ntile is evaluated over the entire partition.
++func (f *ntileWindowFunction) DefaultFramer() sql.WindowFramer {
++	return aggregation.NewPartitionFramer()
++}
++
++// StartPartition implements sql.WindowFunction
++func (f *ntileWindowFunction) StartPartition(ctx *sql.Context, interval sql.WindowInterval, buffer sql.WindowBuffer) error {
++	f.Dispose(ctx)
++	if interval.End < interval.Start {
++		return nil
++	}
++	numBucketsVal, err := f.numBucketsExpr.Eval(ctx, nil)
++	if err != nil {
++		return err
++	}
++	if numBucketsVal == nil {
++		return sql.ErrInvalidArgument.New("ntile")
++	}
++	numBuckets, err := valueToInt(numBucketsVal)
++	if err != nil {
++		return err
++	}
++	if numBuckets <= 0 {
++		return sql.ErrInvalidArgument.New("ntile")
++	}
++
++	count := interval.End - interval.Start
++	if numBuckets > count {
++		f.bucketSize = 1
++	} else {
++		f.bucketSize = count / numBuckets
++		f.bigBuckets = count % numBuckets
++	}
++	f.pos = 0
++	f.bucket = 1
++	return nil
++}
++
++// Compute implements sql.WindowFunction
++func (f *ntileWindowFunction) Compute(ctx *sql.Context, interval sql.WindowInterval, buffer sql.WindowBuffer) (interface{}, error) {
++	defer func() { f.pos++ }()
++	if f.pos == 0 {
++		return int32(f.bucket), nil
++	}
++
++	// the first f.bigBuckets buckets are of size f.bucketSize + 1
++	// the remaining buckets are of size f.bucketSize
++	if f.bigBuckets > 0 && f.pos%(f.bucketSize+1) == 0 {
++		f.bucket++
++		f.bigBuckets--
++		if f.bigBuckets == 0 {
++			f.pos = 0
++		}
++	} else if f.bigBuckets == 0 && f.pos%f.bucketSize == 0 {
++		f.bucket++
++	}
++
++	return int32(f.bucket), nil
++}
++
++// lagLeadWindowFunction is the executable form of the lag and lead window functions.
++type lagLeadWindowFunction struct {
++	expr   sql.Expression
++	def    sql.Expression
++	offset int
++	isLag  bool
++	// pos tracks the current row across all partitions, as the buffer contains every partition
++	pos int
++}
++
++var _ sql.WindowFunction = (*lagLeadWindowFunction)(nil)
++
++// newLagLeadWindowFunction creates the executable form of the lag or lead window function from the arguments given.
++func newLagLeadWindowFunction(args []sql.Expression, isLag bool) (sql.WindowFunction, error) {
++	if len(args) < 1 {
++		return nil, sql.ErrInvalidArgumentNumber.New("lag/lead", "1, 2, or 3", len(args))
++	}
++	fn := &lagLeadWindowFunction{
++		expr:  args[0],
++		isLag: isLag,
++	}
++	if len(args) == 1 {
++		fn.offset = 1
++		return fn, nil
++	}
++	offset, err := literalToInt(args[1])
++	if err != nil {
++		return nil, err
++	}
++	fn.offset = offset
++	if len(args) > 2 {
++		fn.def = args[2]
++	}
++	return fn, nil
++}
++
++// WithWindow implements sql.WindowFunction
++func (f *lagLeadWindowFunction) WithWindow(ctx *sql.Context, w *sql.WindowDefinition) (sql.WindowFunction, error) {
++	return f, nil
++}
++
++// Dispose implements sql.WindowFunction
++func (f *lagLeadWindowFunction) Dispose(ctx *sql.Context) {}
++
++// DefaultFramer implements sql.WindowFunction. lag and lead are evaluated for every row of the partition, so the
++// frame covers the entire partition.
++func (f *lagLeadWindowFunction) DefaultFramer() sql.WindowFramer {
++	return aggregation.NewPartitionFramer()
++}
++
++// StartPartition implements sql.WindowFunction. The position of the current row is tracked globally, as the buffer
++// given to Compute contains every partition, so there is nothing to reset here.
++func (f *lagLeadWindowFunction) StartPartition(ctx *sql.Context, interval sql.WindowInterval, buffer sql.WindowBuffer) error {
++	f.Dispose(ctx)
++	return nil
++}
++
++// Compute implements sql.WindowFunction
++func (f *lagLeadWindowFunction) Compute(ctx *sql.Context, interval sql.WindowInterval, buffer sql.WindowBuffer) (interface{}, error) {
++	idx := f.pos
++	if f.isLag {
++		idx -= f.offset
++	} else {
++		idx += f.offset
++	}
++	var res interface{}
++	var err error
++	switch {
++	case interval.Start > interval.End:
++	case idx >= interval.Start && idx < interval.End:
++		res, err = f.expr.Eval(ctx, buffer[idx])
++	case f.def != nil:
++		res, err = f.def.Eval(ctx, buffer[f.pos])
++	}
++	if err != nil {
++		return nil, err
++	}
++	f.pos++
++	return res, nil
++}
++
++// valueKind denotes the variant of the value window functions.
++type valueKind int
++
++const (
++	valueKindFirst valueKind = iota
++	valueKindLast
++	valueKindNth
++)
++
++// valueWindowFunction is the executable form of the first_value, last_value and nth_value window functions.
++type valueWindowFunction struct {
++	expr   sql.Expression
++	kind   valueKind
++	nth    int
++	framer sql.WindowFramer
++}
++
++var _ sql.WindowFunction = (*valueWindowFunction)(nil)
++
++// WithWindow implements sql.WindowFunction
++func (f *valueWindowFunction) WithWindow(ctx *sql.Context, w *sql.WindowDefinition) (sql.WindowFunction, error) {
++	nf := *f
++	if w != nil && w.Frame != nil {
++		framer, err := w.Frame.NewFramer(w)
++		if err != nil {
++			return nil, err
++		}
++		nf.framer = framer
++	}
++	return &nf, nil
++}
++
++// Dispose implements sql.WindowFunction
++func (f *valueWindowFunction) Dispose(ctx *sql.Context) {}
++
++// DefaultFramer implements sql.WindowFunction. Without an explicit frame, the value functions read from the running
++// frame from the start of the partition to the current row.
++func (f *valueWindowFunction) DefaultFramer() sql.WindowFramer {
++	if f.framer != nil {
++		return f.framer
++	}
++	return aggregation.NewUnboundedPrecedingToCurrentRowFramer()
++}
++
++// StartPartition implements sql.WindowFunction
++func (f *valueWindowFunction) StartPartition(ctx *sql.Context, interval sql.WindowInterval, buffer sql.WindowBuffer) error {
++	f.Dispose(ctx)
++	return nil
++}
++
++// Compute implements sql.WindowFunction
++func (f *valueWindowFunction) Compute(ctx *sql.Context, interval sql.WindowInterval, buffer sql.WindowBuffer) (interface{}, error) {
++	if interval.End-interval.Start < 1 {
++		return nil, nil
++	}
++	rowIdx := interval.Start
++	switch f.kind {
++	case valueKindFirst:
++		rowIdx = interval.Start
++	case valueKindLast:
++		rowIdx = interval.End - 1
++	case valueKindNth:
++		rowIdx = interval.Start + f.nth - 1
++		if rowIdx >= interval.End {
++			return nil, nil
++		}
++	}
++	return f.expr.Eval(ctx, buffer[rowIdx])
++}
+diff -ruN /opt/pristine/workspace/doltgresql/server/initialization/initialization.go ./server/initialization/initialization.go
+--- /opt/pristine/workspace/doltgresql/server/initialization/initialization.go	2026-10-29 01:05:50.000000000 +0000
++++ ./server/initialization/initialization.go	2026-10-29 21:02:51.000000000 +0000
+@@ -34,6 +34,7 @@
+ 	"github.com/dolthub/doltgresql/server/functions/binary"
+ 	"github.com/dolthub/doltgresql/server/functions/framework"
+ 	"github.com/dolthub/doltgresql/server/functions/unary"
++	"github.com/dolthub/doltgresql/server/functions/window"
+ 	"github.com/dolthub/doltgresql/server/tables"
+ 	"github.com/dolthub/doltgresql/server/tables/dtables"
+ 	"github.com/dolthub/doltgresql/server/tables/information_schema"
+@@ -58,6 +59,7 @@
+ 		unary.Init()
+ 		functions.Init()
+ 		aggregate.Init()
++		window.Init()
+ 		builtInCasts := casts.Init(core.GetRunnerFromContext, func(f sql.Expression) bool {
+ 			if cf, ok := f.(*framework.CompiledFunction); ok {
+ 				return cf.IsStrict()
+diff -ruN /opt/pristine/workspace/doltgresql/server/types/type.go ./server/types/type.go
+--- /opt/pristine/workspace/doltgresql/server/types/type.go	2026-10-29 01:05:50.000000000 +0000
++++ ./server/types/type.go	2026-10-29 21:53:04.000000000 +0000
+@@ -251,6 +251,18 @@
+ 		return int(i.(int32)), nil
+ 	}
+ 
++	// Expressions produced by GMS, such as the arithmetic used for RANGE frame offsets, may return numeric values in a
++	// different Go type than Doltgres uses for the same logical type. We handle mixed numeric types here, while values
++	// of the same Go type continue through the fast path below.
++	if cmp, ok := compareMixedNumericTypes(v1, v2); ok {
++		return cmp, nil
++	}
++	// GMS represents date and time values as their Unix timestamp (in seconds) when they are used in arithmetic, such
++	// as the offset expressions of RANGE frames, so we compare them against the numeric representation here.
++	if cmp, ok := compareMixedTimeAndNumericTypes(v1, v2); ok {
++		return cmp, nil
++	}
++
+ 	switch ab := v1.(type) {
+ 	case bool:
+ 		bb := v2.(bool)
+@@ -409,6 +421,124 @@
+ 	}
+ }
+ 
++// compareMixedNumericTypes compares two numeric values that have different Go types, returning whether both values are
++// numeric and could be compared. Values of the same Go type are handled by the caller, so that the fast path remains
++// available for the common case.
++func compareMixedNumericTypes(v1, v2 any) (int, bool) {
++	if reflect.TypeOf(v1) == reflect.TypeOf(v2) {
++		return 0, false
++	}
++	d1, ok := numericValueToDecimal(v1)
++	if !ok {
++		return 0, false
++	}
++	d2, ok := numericValueToDecimal(v2)
++	if !ok {
++		return 0, false
++	}
++	return NumericCompare(d1, d2), true
++}
++
++// numericValueToDecimal converts the given numeric value into a decimal, returning false if the value is not a numeric
++// value that Doltgres or GMS may produce.
++func numericValueToDecimal(v any) (*apd.Decimal, bool) {
++	switch v := v.(type) {
++	case int:
++		return apd.New(int64(v), 0), true
++	case int8:
++		return apd.New(int64(v), 0), true
++	case int16:
++		return apd.New(int64(v), 0), true
++	case int32:
++		return apd.New(int64(v), 0), true
++	case int64:
++		return apd.New(v, 0), true
++	case uint:
++		return apd.New(int64(v), 0), true
++	case uint8:
++		return apd.New(int64(v), 0), true
++	case uint16:
++		return apd.New(int64(v), 0), true
++	case uint32:
++		return apd.New(int64(v), 0), true
++	case uint64:
++		dec := new(apd.Decimal)
++		dec.Coeff.SetUint64(v)
++		return dec, true
++	case float32:
++		return types.DecimalFromFloat32(v), true
++	case float64:
++		return types.DecimalFromFloat64(v), true
++	case *apd.Decimal:
++		return v, true
++	default:
++		return nil, false
++	}
++}
++
++// compareMixedTimeAndNumericTypes compares a date or time value against the numeric representation of a date or time
++// value produced by GMS, which is the Unix timestamp in seconds. Values that are not of a mixed time and numeric type
++// combination return false, so that the caller can handle them instead.
++func compareMixedTimeAndNumericTypes(v1, v2 any) (int, bool) {
++	t1, ok1 := v1.(time.Time)
++	t2, ok2 := v2.(time.Time)
++	if ok1 == ok2 {
++		return 0, false
++	}
++	var numeric any
++	if ok1 {
++		numeric = v2
++	} else {
++		numeric = v1
++	}
++	seconds, ok := numericToUnixSeconds(numeric)
++	if !ok {
++		return 0, false
++	}
++	timeSeconds := float64(t1.UTC().Unix())
++	if !ok1 {
++		timeSeconds = float64(t2.UTC().Unix())
++	}
++	if timeSeconds == seconds {
++		return 0, true
++	} else if timeSeconds < seconds {
++		return -1, true
++	}
++	return 1, true
++}
++
++// numericToUnixSeconds returns the given numeric value as a float64, returning false if the value is not numeric.
++func numericToUnixSeconds(v any) (float64, bool) {
++	switch v := v.(type) {
++	case int:
++		return float64(v), true
++	case int8:
++		return float64(v), true
++	case int16:
++		return float64(v), true
++	case int32:
++		return float64(v), true
++	case int64:
++		return float64(v), true
++	case uint:
++		return float64(v), true
++	case uint8:
++		return float64(v), true
++	case uint16:
++		return float64(v), true
++	case uint32:
++		return float64(v), true
++	case uint64:
++		return float64(v), true
++	case float32:
++		return float64(v), true
++	case float64:
++		return v, true
++	default:
++		return 0, false
++	}
++}
++
+ // Convert implements the types.ExtendedType interface.
+ func (t *DoltgresType) Convert(ctx context.Context, v interface{}) (interface{}, sql.ConvertInRange, error) {
+ 	if v == nil {

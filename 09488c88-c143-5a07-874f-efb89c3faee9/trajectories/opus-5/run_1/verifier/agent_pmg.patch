@@ -1,0 +1,62 @@
+diff -ruN /opt/pristine/workspace/pmg/internal/audit/cloud_client.go ./internal/audit/cloud_client.go
+--- /opt/pristine/workspace/pmg/internal/audit/cloud_client.go	2026-10-26 09:29:25.000000000 +0000
++++ ./internal/audit/cloud_client.go	2026-10-28 11:21:23.000000000 +0000
+@@ -166,7 +166,8 @@
+ 	identity := endpointsync.NewEndpointIdentityResolver(identityOpts...)
+ 
+ 	syncClient, err := endpointsync.NewSyncClient("pmg", pmgToolVersion(), transport, identity,
+-		endpointsync.WithWALPath(cfg.CloudSyncDBPath()))
++		endpointsync.WithWALPath(cfg.CloudSyncDBPath()),
++		endpointsync.WithDedupRules(cloudDedupRules()...))
+ 	if err != nil {
+ 		if closeErr := cloudClient.Close(); closeErr != nil {
+ 			log.Warnf("failed to close cloud client after sync client init failure: %v", closeErr)
+diff -ruN /opt/pristine/workspace/pmg/internal/audit/cloud_dedup.go ./internal/audit/cloud_dedup.go
+--- /opt/pristine/workspace/pmg/internal/audit/cloud_dedup.go	1970-01-01 00:00:00.000000000 +0000
++++ ./internal/audit/cloud_dedup.go	2026-10-28 11:21:15.000000000 +0000
+@@ -0,0 +1,32 @@
++package audit
++
++import (
++	"time"
++
++	servicev1 "buf.build/gen/go/safedep/api/protocolbuffers/go/safedep/services/controltower/v1"
++	"github.com/safedep/dry/cloud/endpointsync"
++)
++
++// hostObservationDedupWindow is the window in which repeated observations of
++// one host collapse. A single install opens many connections to the same
++// registry host, which all describe the same thing.
++const hostObservationDedupWindow = 15 * time.Minute
++
++// cloudDedupRules declares the cloud events that collapse before sync. Every
++// client that opens the WAL must declare them, so a window opened by the
++// emitter also closes through the sync client.
++func cloudDedupRules() []endpointsync.DedupRule {
++	return []endpointsync.DedupRule{
++		{
++			Name:   "pmg-host-observation",
++			Window: hostObservationDedupWindow,
++			Key: func(event *servicev1.ToolEvent) ([]string, bool) {
++				observation := event.GetPmgEvent().GetHostObservation()
++				if observation == nil {
++					return nil, false
++				}
++				return []string{observation.GetHostname(), observation.GetMethod()}, true
++			},
++		},
++	}
++}
+diff -ruN /opt/pristine/workspace/pmg/internal/audit/cloud_sink.go ./internal/audit/cloud_sink.go
+--- /opt/pristine/workspace/pmg/internal/audit/cloud_sink.go	2026-10-26 09:29:25.000000000 +0000
++++ ./internal/audit/cloud_sink.go	2026-10-28 11:21:23.000000000 +0000
+@@ -27,7 +27,8 @@
+ 
+ func newCloudSink(cfg *config.RuntimeConfig, ciResolver CloudSinkCIResolver) (*cloudSink, error) {
+ 	emitter, err := endpointsync.NewEventEmitterClient("pmg", pmgToolVersion(),
+-		endpointsync.WithWALPath(cfg.CloudSyncDBPath()))
++		endpointsync.WithWALPath(cfg.CloudSyncDBPath()),
++		endpointsync.WithDedupRules(cloudDedupRules()...))
+ 	if err != nil {
+ 		return nil, err
+ 	}

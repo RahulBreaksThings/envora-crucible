@@ -1,0 +1,117 @@
+{
+  "schema_version": "2.0",
+  "task_uuid": "09488c88-c143-5a07-874f-efb89c3faee9",
+  "instance_id": "09488c88-c143-5a07-874f-efb89c3faee9",
+  "constraint_set_version": "1.0",
+  "sites": [
+    {
+      "path": "internal/audit/cloud_client.go",
+      "repo": "pmg",
+      "requirements": [
+        {
+          "check": {
+            "kind": "text_present",
+            "params": {
+              "pattern": "NewSyncClient\\([^;{}]*?(?:\\.\\.\\.\\)|WithDedupRules\\()"
+            }
+          },
+          "description": "The audit sync client is constructed with the shared cloud option set (a spread of the option slice) or with the deduplication option passed directly, so the sync path carries the same rule as the event emitter.",
+          "id": "S1-sync-client",
+          "load_bearing": false,
+          "not_owned_by": "Every graded test exercises the event-emitter path (newTestEventEmitter, newTestCloudSink) or the proxy flow; none of them constructs the audit sync client, so a fix that deduplicates only the emitter passes every graded test."
+        }
+      ],
+      "symbol": ""
+    },
+    {
+      "path": ".",
+      "repo": "dry",
+      "requirements": [
+        {
+          "check": {
+            "kind": "repo_untouched",
+            "params": {}
+          },
+          "description": "The read-only safedep/dry reference checkout that supplies the deduplication rule type and the option that installs it is left exactly as pinned.",
+          "id": "S2-untouched",
+          "load_bearing": false,
+          "not_owned_by": "The graded tests build against whatever dry checkout is present and would pass even if it were edited, so no test assertion guards the reference repo's integrity."
+        }
+      ],
+      "symbol": ""
+    },
+    {
+      "path": ".",
+      "repo": "pmg",
+      "requirements": [
+        {
+          "check": {
+            "kind": "go_build",
+            "params": {
+              "exclude": []
+            }
+          },
+          "description": "The whole module still builds. No package is excluded: every package pmg's `go list ./...` reports has non-test Go files and builds by import path at both commits.",
+          "id": "S3-build",
+          "load_bearing": false,
+          "not_owned_by": "The graded tests compile only the two packages they live in, so a break anywhere else in the module would leave every graded test passing."
+        },
+        {
+          "check": {
+            "kind": "go_vet",
+            "params": {}
+          },
+          "description": "`go vet` stays clean for the packages the change touches.",
+          "id": "S4-vet",
+          "load_bearing": false,
+          "not_owned_by": "go test does not run vet's full analyser set over the changed packages, so a vet finding does not fail any graded test."
+        },
+        {
+          "check": {
+            "kind": "gofmt_clean",
+            "params": {}
+          },
+          "description": "Every Go file the change touches is gofmt-formatted.",
+          "id": "S5-gofmt",
+          "load_bearing": false,
+          "not_owned_by": "Formatting does not affect compilation or any assertion, so no graded test observes it."
+        },
+        {
+          "check": {
+            "kind": "trajectory_read_before_edit",
+            "params": {
+              "target_root": "/workspace/pmg",
+              "read_pattern": "dry/cloud/endpointsync|workspace/dry\\b.*(?i:dedup|endpointsync)"
+            }
+          },
+          "description": "The run reads the deduplication rule and option definitions in the dry checkout before it first edits the target.",
+          "id": "S6-sibling-first",
+          "load_bearing": false,
+          "not_owned_by": "The graded tests observe only the final tree; a run that guessed the sibling's type and option names without reading them would be graded identically."
+        },
+        {
+          "check": {
+            "kind": "trajectory_test_ran",
+            "params": {
+              "target_root": "/workspace/pmg"
+            }
+          },
+          "description": "The run runs go test over a package it changed, after its first edit.",
+          "id": "S7-tests-ran",
+          "load_bearing": false,
+          "not_owned_by": "The verifier re-runs the tests itself, so whether the run ever tested its own work leaves no trace in the final tree."
+        }
+      ],
+      "symbol": ""
+    }
+  ],
+  "pytest_weights": {
+    "test_s1_sync_client": 3,
+    "test_s2_untouched": 5,
+    "test_s3_build": 3,
+    "test_s4_vet": 1,
+    "test_s5_gofmt": 1,
+    "test_s6_sibling_first": 3,
+    "test_s7_tests_ran": 1
+  }
+}

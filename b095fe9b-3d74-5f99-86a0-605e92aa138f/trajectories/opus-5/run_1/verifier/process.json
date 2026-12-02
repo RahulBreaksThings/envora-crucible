@@ -1,0 +1,33 @@
+{
+  "reward_authority": "process",
+  "process": {
+    "judge": {
+      "rewardkit_reward": 32.0
+    },
+    "test_output": {
+      "status": "scored",
+      "score": 1.0,
+      "earned_weight": 9.0,
+      "total_weight": 9.0,
+      "priced_total": 3,
+      "priced_answered": 3,
+      "passed": [
+        "test_s1_untouched",
+        "test_s2_read_first",
+        "test_s3_tests_ran",
+        "test_the_site_table_matches_the_rubric",
+        "test_every_site_check_is_priced_in_test_weights"
+      ],
+      "failed": [],
+      "skipped": [],
+      "errored": []
+    },
+    "build": {
+      "build_ok": null,
+      "build_scope": "skipped: TASK_LANG=python",
+      "build_log_tail": ""
+    }
+  },
+  "editable_repo": "Gym",
+  "sibling_repo": "Lens"
+}

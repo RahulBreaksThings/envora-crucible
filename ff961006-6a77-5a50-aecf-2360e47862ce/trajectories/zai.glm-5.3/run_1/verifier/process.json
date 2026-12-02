@@ -1,0 +1,36 @@
+{
+  "reward_authority": "process",
+  "process": {
+    "judge": {
+      "rewardkit_reward": 27.0
+    },
+    "test_output": {
+      "status": "scored",
+      "score": 1.0,
+      "earned_weight": 14.0,
+      "total_weight": 14.0,
+      "priced_total": 6,
+      "priced_answered": 6,
+      "passed": [
+        "test_s1_untouched",
+        "test_s2_build",
+        "test_s3_gofmt",
+        "test_s4_sibling_first",
+        "test_s5_tests_ran",
+        "test_s6_readme_doc",
+        "test_the_site_table_matches_the_rubric",
+        "test_every_site_check_is_priced_in_test_weights"
+      ],
+      "failed": [],
+      "skipped": [],
+      "errored": []
+    },
+    "build": {
+      "build_ok": 1,
+      "build_scope": "declared packages: ./agent/a2aagent/v1 ./server/a2a/v1 ./test",
+      "build_log_tail": "+ (cd /workspace/trpc-agent-go && go build ./agent/a2aagent/v1)\n\n+ (cd /workspace/trpc-agent-go && go build ./server/a2a/v1)\n\n+ (cd /workspace/trpc-agent-go/test && go build .)\n"
+    }
+  },
+  "editable_repo": "trpc-agent-go",
+  "sibling_repo": "trpc-a2a-go"
+}

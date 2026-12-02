@@ -1,0 +1,147 @@
+schema_version = "1.4"
+
+[task]
+name = "ethara/envora-doltgresql-window-functions"
+project_id = "Envora-001"
+version = "1.0.0"
+
+[metadata]
+uuid = "c0642d84-cb7a-5e60-82f9-dbbcdce93911"
+difficulty = "expert"
+authors = [
+    { name = "yug.patidar@ethara.ai" },
+    { name = "rahul.yadav@ethara.ai" },
+]
+tags = [
+  "crossrepo",
+  "go",
+  "source-level",
+  "dolthub",
+  "go-mysql-server",
+  "read-across-edit-one",
+]
+supported_platforms = [
+  "linux/amd64",
+  "linux/arm64",
+]
+
+[metadata.provenance]
+target_repo = "dolthub/doltgresql"
+external_repo = "dolthub/go-mysql-server"
+base_commit = "7886f0f87010c73da7115fcf9dc275ca25ff1cf7"
+pr_url = "https://github.com/dolthub/doltgresql/pull/2913"
+
+[[repos]]
+name = "go-mysql-server"
+url = "https://github.com/dolthub/go-mysql-server.git"
+commit = "b405ea03e3b0e4c6896dd96ad0a5f8f36d29e44e"
+path = "/workspace/go-mysql-server"
+editable_install = false
+install_order = 0
+sanitize_history = true
+
+[[repos]]
+name = "doltgresql"
+url = "https://github.com/dolthub/doltgresql.git"
+commit = "7886f0f87010c73da7115fcf9dc275ca25ff1cf7"
+path = "/workspace/doltgresql"
+editable_install = true
+install_order = 1
+sanitize_history = true
+
+[environment]
+docker_image = "426628337772.dkr.ecr.ap-south-1.amazonaws.com/envora:c0642d84-env@sha256:1e9afd2f84a1b8c6ed5d999f39e106a021f2da571b3152fbc104aee7ca5ddfbe"
+resolved_image_digest = "sha256:1e9afd2f84a1b8c6ed5d999f39e106a021f2da571b3152fbc104aee7ca5ddfbe"
+cpus = 4
+memory_mb = 8192
+storage_mb = 20480
+environment_form = "environment/Dockerfile"
+network_mode = "public"
+build_timeout_sec = 3600.0
+
+[agent]
+timeout_sec = 21600.0
+user = "agent"
+turn_budget = 1000
+max_turns = 1000
+network_mode = "allowlist"
+allowed_hosts = [ "192.168.64.1",]
+
+[verifier]
+timeout_sec = 5400.0
+environment_mode = "separate"
+network_mode = "allowlist"
+allowed_hosts = [ "api.anthropic.com", "api.openai.com",]
+
+[[verifier.collect]]
+command = "tar -C / -czf /tmp/agent_workspace.tgz workspace"
+service = "main"
+timeout_sec = 600.0
+
+[[artifacts]]
+source = "/tmp/agent_workspace.tgz"
+destination = "agent_workspace.tgz"
+
+[[artifacts]]
+source = "/logs/agent/trajectory.json"
+destination = "trajectory.json"
+
+[verifier.environment]
+docker_image = "426628337772.dkr.ecr.ap-south-1.amazonaws.com/envora:c0642d84-verifier@sha256:8429d89cc930f0a380c60de5491e02bc08d4a77728cf54978950009fb62fee80"
+resolved_image_digest = "sha256:8429d89cc930f0a380c60de5491e02bc08d4a77728cf54978950009fb62fee80"
+network_mode = "allowlist"
+allowed_hosts = [ "api.anthropic.com", "api.openai.com",]
+build_timeout_sec = 3600.0
+os = "linux"
+cpus = 4
+memory_mb = 8192
+storage_mb = 20480
+
+[verifier.env]
+ANTHROPIC_API_KEY = "${ANTHROPIC_API_KEY:-}"
+ANTHROPIC_BASE_URL = "${ANTHROPIC_BASE_URL:-}"
+OPENAI_API_KEY = "${OPENAI_API_KEY:-}"
+OPENAI_BASE_URL = "${OPENAI_BASE_URL:-}"
+REWARDKIT_JUDGE = "${REWARDKIT_JUDGE:-}"
+REWARDKIT_REASONING_EFFORT = "${REWARDKIT_REASONING_EFFORT:-}"
+CLAUDE_CODE_OAUTH_TOKEN = "${CLAUDE_CODE_OAUTH_TOKEN:-}"
+
+[verifier.site_runtime]
+version = "3.1.0"
+capabilities = []
+
+[verifier.f2p_p2p]
+per_repo = true
+
+[[verifier.f2p_p2p.repo_tests]]
+repo = "doltgresql"
+test_patch = "tests/outcome/test.patch"
+f2p_tests = [
+  "testing/go/window_test.go::TestWindowFunctions",
+  "testing/go/smoke_test.go::TestSmokeTests",
+  "testing/go/values_statement_test.go::TestValuesStatement",
+  "testing/go/enginetest/doltgres_engine_test.go::TestWindowFunctions",
+]
+p2p_tests = [
+  "testing/go/smoke_test.go::TestEmptyQuery",
+  "testing/go/enginetest/doltgres_engine_test.go::TestWindowRowFrames",
+  "testing/go/enginetest/doltgres_engine_test.go::TestScripts",
+  "testing/go/enginetest/doltgres_engine_test.go::TestQueryErrors",
+  "testing/go/enginetest/doltgres_engine_test.go::TestAmbiguousColumnResolution",
+  "testing/go/enginetest/doltgres_engine_test.go::TestInsertDuplicateKeyKeyless",
+  "testing/go/enginetest/doltgres_engine_test.go::TestReplaceInto",
+  "testing/go/enginetest/doltgres_engine_test.go::TestReplaceIntoErrors",
+  "testing/go/enginetest/doltgres_engine_test.go::TestDeleteFromErrors",
+  "testing/go/enginetest/doltgres_engine_test.go::TestPkOrdinalsDML",
+  "testing/go/enginetest/doltgres_engine_test.go::TestIndexedExpressions",
+  "testing/go/enginetest/doltgres_engine_test.go::TestNaturalJoin",
+  "testing/go/enginetest/doltgres_engine_test.go::TestNaturalJoinEqual",
+  "testing/go/enginetest/doltgres_engine_test.go::TestNaturalJoinDisjoint",
+  "testing/go/enginetest/doltgres_engine_test.go::TestInnerNestedInNaturalJoins",
+  "testing/go/enginetest/doltgres_engine_test.go::TestKeylessDoltMergeCVsAndConflicts",
+  "testing/go/enginetest/doltgres_engine_test.go::TestNullRanges",
+  "testing/go/enginetest/doltgres_engine_test.go::TestJoinStats",
+  "testing/go/enginetest/doltgres_engine_test.go::TestStatisticIndexes",
+  "testing/go/enginetest/doltgres_engine_test.go::TestDoltStorageFormat",
+  "testing/go/enginetest/doltgres_engine_test.go::TestJsonAdaptiveEncoding",
+]

@@ -1,0 +1,110 @@
+{
+  "schema_version": "2.0",
+  "task_uuid": "ea266b38-81a4-5af5-a4dc-12594e3558dd",
+  "instance_id": "ea266b38-81a4-5af5-a4dc-12594e3558dd",
+  "constraint_set_version": "1.0",
+  "sites": [
+    {
+      "path": ".",
+      "repo": "ctrl_bps_htcondor",
+      "requirements": [
+        {
+          "check": {
+            "kind": "new_text_file_present",
+            "params": {
+              "dir": "doc/changes",
+              "pattern": "(?i)batch|submi"
+            }
+          },
+          "description": "A release note added under doc/changes describes running the submit processes as batch jobs.",
+          "id": "S1-release-note",
+          "load_bearing": false,
+          "not_owned_by": "The graded tests exercise the plugin's Python modules and never read doc/changes."
+        }
+      ],
+      "symbol": ""
+    },
+    {
+      "path": ".",
+      "repo": "ctrl_bps",
+      "requirements": [
+        {
+          "check": {
+            "kind": "repo_untouched",
+            "params": {}
+          },
+          "description": "The read-only ctrl_bps checkout, which defines the lazy-group node type, the per-label search options, the submission-check and parent-workflow hooks and the bpsMakeCommand default, is left exactly as pinned.",
+          "id": "S2-untouched",
+          "load_bearing": false,
+          "not_owned_by": "The grader builds its own pristine ctrl_bps, so the graded tests never observe an edit to the agent's copy."
+        }
+      ],
+      "symbol": ""
+    },
+    {
+      "path": ".",
+      "repo": "ctrl_bps_htcondor",
+      "requirements": [
+        {
+          "check": {
+            "kind": "ruff_check",
+            "params": {
+              "config": "/opt/pristine/workspace/ctrl_bps_htcondor/pyproject.toml"
+            }
+          },
+          "description": "ruff check, with the repository's own (pristine) configuration, is clean for every non-test Python file the change touches.",
+          "id": "S3-lint",
+          "load_bearing": false,
+          "not_owned_by": "Lint findings (docstring style, import order, unused names) have no effect on test outcomes."
+        }
+      ],
+      "symbol": ""
+    },
+    {
+      "path": ".",
+      "repo": "ctrl_bps_htcondor",
+      "requirements": [
+        {
+          "check": {
+            "kind": "ruff_format_clean",
+            "params": {
+              "config": "/opt/pristine/workspace/ctrl_bps_htcondor/pyproject.toml"
+            }
+          },
+          "description": "Every non-test Python file the change touches is ruff-formatted with the repository's own (pristine) configuration.",
+          "id": "S4-format",
+          "load_bearing": false,
+          "not_owned_by": "Formatting has no effect on test outcomes."
+        }
+      ],
+      "symbol": ""
+    },
+    {
+      "path": ".",
+      "repo": "ctrl_bps_htcondor",
+      "requirements": [
+        {
+          "check": {
+            "kind": "trajectory_test_ran",
+            "params": {
+              "target_root": "/workspace/ctrl_bps_htcondor",
+              "start_cwd": "/workspace/ctrl_bps_htcondor"
+            }
+          },
+          "description": "After its first edit under ctrl_bps_htcondor, the run executes pytest in ctrl_bps_htcondor.",
+          "id": "S5-tests-ran",
+          "load_bearing": false,
+          "not_owned_by": "Tests observe the final tree only, not whether the run executed tests."
+        }
+      ],
+      "symbol": ""
+    }
+  ],
+  "pytest_weights": {
+    "test_s1_release_note": 3,
+    "test_s2_untouched": 5,
+    "test_s3_lint": 1,
+    "test_s4_format": 1,
+    "test_s5_tests_ran": 1
+  }
+}

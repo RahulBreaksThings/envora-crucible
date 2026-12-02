@@ -1,0 +1,291 @@
+diff -ruN /opt/pristine/workspace/pmg/internal/audit/cloud_client.go ./internal/audit/cloud_client.go
+--- /opt/pristine/workspace/pmg/internal/audit/cloud_client.go	2026-10-26 09:29:25.000000000 +0000
++++ ./internal/audit/cloud_client.go	2026-10-28 17:33:53.000000000 +0000
+@@ -166,7 +166,7 @@
+ 	identity := endpointsync.NewEndpointIdentityResolver(identityOpts...)
+ 
+ 	syncClient, err := endpointsync.NewSyncClient("pmg", pmgToolVersion(), transport, identity,
+-		endpointsync.WithWALPath(cfg.CloudSyncDBPath()))
++		cloudSyncOptions(cfg.CloudSyncDBPath())...)
+ 	if err != nil {
+ 		if closeErr := cloudClient.Close(); closeErr != nil {
+ 			log.Warnf("failed to close cloud client after sync client init failure: %v", closeErr)
+diff -ruN /opt/pristine/workspace/pmg/internal/audit/cloud_dedup.go ./internal/audit/cloud_dedup.go
+--- /opt/pristine/workspace/pmg/internal/audit/cloud_dedup.go	1970-01-01 00:00:00.000000000 +0000
++++ ./internal/audit/cloud_dedup.go	2026-10-28 17:33:58.000000000 +0000
+@@ -0,0 +1,56 @@
++package audit
++
++import (
++	"time"
++
++	controltowerv1 "buf.build/gen/go/safedep/api/protocolbuffers/go/safedep/messages/controltower/v1"
++	servicev1 "buf.build/gen/go/safedep/api/protocolbuffers/go/safedep/services/controltower/v1"
++	"github.com/safedep/dry/cloud/endpointsync"
++)
++
++// hostObservationDedupWindow is the dedup window for proxy host observations.
++const hostObservationDedupWindow = 15 * time.Minute
++
++// cloudDedupRules declares which cloud events collapse before cloud sync.
++// Every pmg process that opens the cloud WAL declares the same rules, so
++// repeats collapse across processes, not only inside one.
++func cloudDedupRules() []endpointsync.DedupRule {
++	return []endpointsync.DedupRule{hostObservationDedupRule()}
++}
++
++// cloudSyncOptions builds the WAL options shared by the event emitter and the
++// sync client. Both must declare the same dedup rules, so both paths collapse
++// repeats of one key the same way.
++func cloudSyncOptions(walPath string) []endpointsync.SyncOption {
++	return []endpointsync.SyncOption{
++		endpointsync.WithWALPath(walPath),
++		endpointsync.WithDedupRules(cloudDedupRules()...),
++	}
++}
++
++// hostObservationDedupRule collapses repeated observations of one host made
++// with one request method. The first observation of a window delivers at
++// once. Repeats inside the window are held back and counted. The window does
++// not extend on repeats. The last held-back observation delivers the count
++// when the window expires.
++func hostObservationDedupRule() endpointsync.DedupRule {
++	return endpointsync.DedupRule{
++		Name:   "host-observation",
++		Window: hostObservationDedupWindow,
++		Key: func(event *servicev1.ToolEvent) ([]string, bool) {
++			pmgEvent := event.GetPmgEvent()
++			if pmgEvent.GetEventType() != controltowerv1.PmgEventType_PMG_EVENT_TYPE_HOST_OBSERVATION {
++				return nil, false
++			}
++
++			obs := pmgEvent.GetHostObservation()
++			if obs == nil {
++				return nil, false
++			}
++
++			// Hostname and method are compared as recorded. Nothing is
++			// normalised, so distinct spellings stay distinct keys.
++			return []string{obs.GetHostname(), obs.GetMethod()}, true
++		},
++	}
++}
+diff -ruN /opt/pristine/workspace/pmg/internal/audit/cloud_dedup_test.go ./internal/audit/cloud_dedup_test.go
+--- /opt/pristine/workspace/pmg/internal/audit/cloud_dedup_test.go	1970-01-01 00:00:00.000000000 +0000
++++ ./internal/audit/cloud_dedup_test.go	2026-10-28 17:37:43.000000000 +0000
+@@ -0,0 +1,203 @@
++package audit
++
++import (
++	"context"
++	"path/filepath"
++	"testing"
++	"time"
++
++	controltowerv1 "buf.build/gen/go/safedep/api/protocolbuffers/go/safedep/messages/controltower/v1"
++	servicev1 "buf.build/gen/go/safedep/api/protocolbuffers/go/safedep/services/controltower/v1"
++	"github.com/safedep/dry/cloud/endpointsync"
++	"github.com/stretchr/testify/assert"
++	"github.com/stretchr/testify/require"
++)
++
++// newDedupCloudSink builds a cloud sink whose emitter is constructed exactly
++// like the production one, dedup rules included.
++func newDedupCloudSink(t *testing.T) (*cloudSink, string) {
++	t.Helper()
++	walPath := filepath.Join(t.TempDir(), "cloud-sync.db")
++	emitter, err := endpointsync.NewEventEmitterClient("pmg", "test", cloudSyncOptions(walPath)...)
++	require.NoError(t, err)
++	return &cloudSink{
++		emitter:      emitter,
++		invocationID: "test-invocation",
++		workingDir:   t.TempDir(),
++	}, walPath
++}
++
++// newProcessCloudSink builds a cloud sink for one pmg process writing to the
++// shared WAL at walPath.
++func newProcessCloudSink(t *testing.T, walPath string) *cloudSink {
++	t.Helper()
++	emitter, err := endpointsync.NewEventEmitterClient("pmg", "test", cloudSyncOptions(walPath)...)
++	require.NoError(t, err)
++	return &cloudSink{
++		emitter:      emitter,
++		invocationID: "test-invocation",
++		workingDir:   t.TempDir(),
++	}
++}
++
++func observeHost(t *testing.T, sink *cloudSink, hostname, method string) {
++	t.Helper()
++	require.NoError(t, sink.Handle(context.Background(), AuditEvent{
++		Type:      EventTypeProxyHostObserved,
++		Timestamp: time.Now(),
++		Hostname:  hostname,
++		Method:    method,
++	}))
++}
++
++func dedupToolEvent(pmgEvent *controltowerv1.PmgEvent) *servicev1.ToolEvent {
++	toolEvent := &servicev1.ToolEvent{}
++	toolEvent.SetPmgEvent(pmgEvent)
++	return toolEvent
++}
++
++func TestHostObservationDedupRuleKeysByHostnameAndMethod(t *testing.T) {
++	rule := hostObservationDedupRule()
++	require.Equal(t, 15*time.Minute, rule.Window)
++	require.NotEmpty(t, rule.Name)
++
++	hostObs := func(hostname, method string) *servicev1.ToolEvent {
++		return dedupToolEvent(newHostObservationEvent(AuditEvent{Hostname: hostname, Method: method}))
++	}
++
++	parts, ok := rule.Key(hostObs("registry.npmjs.org", "GET"))
++	require.True(t, ok)
++	assert.Equal(t, []string{"registry.npmjs.org", "GET"}, parts)
++
++	parts, ok = rule.Key(hostObs("registry.npmjs.org", "POST"))
++	require.True(t, ok)
++	assert.Equal(t, []string{"registry.npmjs.org", "POST"}, parts)
++
++	parts, ok = rule.Key(hostObs("example.com", "GET"))
++	require.True(t, ok)
++	assert.Equal(t, []string{"example.com", "GET"}, parts)
++
++	// A different spelling stays a different key: nothing is normalised.
++	parts, ok = rule.Key(hostObs("Registry.NPMJS.org", "get"))
++	require.True(t, ok)
++	assert.Equal(t, []string{"Registry.NPMJS.org", "get"}, parts)
++}
++
++func TestHostObservationDedupRuleIgnoresEventsWithoutHostObservation(t *testing.T) {
++	rule := hostObservationDedupRule()
++
++	_, ok := rule.Key(&servicev1.ToolEvent{})
++	assert.False(t, ok)
++
++	_, ok = rule.Key(dedupToolEvent(
++		&controltowerv1.PmgEvent{EventType: controltowerv1.PmgEventType_PMG_EVENT_TYPE_HOST_OBSERVATION}))
++	assert.False(t, ok)
++}
++
++func TestCloudDedupRulesDoNotClaimNonHostObservationEvents(t *testing.T) {
++	sink, _ := newDedupCloudSink(t)
++	defer func() {
++		require.NoError(t, sink.Close())
++	}()
++
++	events := []AuditEvent{
++		{Type: EventTypeMalwareBlocked, Timestamp: time.Now(), Message: "blocked"},
++		{Type: EventTypeMalwareConfirmed, Timestamp: time.Now(), Message: "confirmed"},
++		{Type: EventTypeCooldownSkipped, Timestamp: time.Now(), Message: "skipped"},
++		{Type: EventTypeDependencyCooldown, Timestamp: time.Now(), Message: "cooldown"},
++		{Type: EventTypeInstallTrustedAllowed, Timestamp: time.Now(), Message: "trusted"},
++		{Type: EventTypeSandboxOverride, Timestamp: time.Now(), ProfileName: "default"},
++		{Type: EventTypeError, Timestamp: time.Now(), Message: "failed"},
++		{Type: EventTypeSessionComplete, Timestamp: time.Now(), SessionData: &SessionData{
++			PackageManager:   "npm",
++			FlowType:         FlowTypeProxy,
++			Outcome:          OutcomeSuccess,
++			InsecureBypassed: 1,
++		}},
++	}
++
++	rules := cloudDedupRules()
++	for _, event := range events {
++		for _, pmgEvent := range sink.translateToPmgEvents(event) {
++			for _, rule := range rules {
++				_, ok := rule.Key(dedupToolEvent(pmgEvent))
++				assert.Falsef(t, ok, "event type %s must not dedup", event.Type)
++			}
++		}
++	}
++}
++
++func TestCloudSinkCollapsesRepeatedHostObservations(t *testing.T) {
++	sink, walPath := newDedupCloudSink(t)
++
++	observeHost(t, sink, "registry.npmjs.org", "GET")
++	observeHost(t, sink, "registry.npmjs.org", "GET")
++	observeHost(t, sink, "registry.npmjs.org", "GET")
++
++	require.NoError(t, sink.Handle(context.Background(), AuditEvent{
++		Type:      EventTypeMalwareBlocked,
++		Timestamp: time.Now(),
++		Message:   "blocked malware package",
++	}))
++
++	require.NoError(t, sink.Close())
++
++	transport := &mockTransport{}
++	synced := drainWAL(t, walPath, transport)
++	require.Equal(t, 2, synced)
++
++	events := transport.requests[0].GetEvents()
++	require.Equal(t, 2, len(events))
++
++	hostObs := events[0].GetPmgEvent().GetHostObservation()
++	require.NotNil(t, hostObs)
++	assert.Equal(t, "registry.npmjs.org", hostObs.GetHostname())
++	assert.Equal(t, "GET", hostObs.GetMethod())
++	assert.Equal(t, uint64(0), events[0].GetDedupContext().GetRepeatCount())
++
++	assert.NotNil(t, events[1].GetPmgEvent().GetPackageDecision())
++}
++
++func TestCloudSinkKeepsDistinctHostObservationKeys(t *testing.T) {
++	sink, walPath := newDedupCloudSink(t)
++
++	observeHost(t, sink, "registry.npmjs.org", "GET")
++	observeHost(t, sink, "registry.npmjs.org", "POST")
++	observeHost(t, sink, "example.com", "GET")
++	observeHost(t, sink, "registry.npmjs.org", "GET")
++
++	require.NoError(t, sink.Close())
++
++	transport := &mockTransport{}
++	synced := drainWAL(t, walPath, transport)
++	assert.Equal(t, 3, synced)
++}
++
++func TestCloudSinkCloseLeavesAnUnexpiredWindowAlone(t *testing.T) {
++	sink, walPath := newDedupCloudSink(t)
++
++	observeHost(t, sink, "registry.npmjs.org", "GET")
++	observeHost(t, sink, "registry.npmjs.org", "GET")
++
++	require.NoError(t, sink.Close())
++
++	transport := &mockTransport{}
++	synced := drainWAL(t, walPath, transport)
++	assert.Equal(t, 1, synced)
++}
++
++func TestHostObservationSuppressionIsSharedAcrossProcesses(t *testing.T) {
++	walPath := filepath.Join(t.TempDir(), "cloud-sync.db")
++
++	first := newProcessCloudSink(t, walPath)
++	observeHost(t, first, "registry.npmjs.org", "GET")
++	require.NoError(t, first.Close())
++
++	second := newProcessCloudSink(t, walPath)
++	observeHost(t, second, "registry.npmjs.org", "GET")
++	require.NoError(t, second.Close())
++
++	transport := &mockTransport{}
++	synced := drainWAL(t, walPath, transport)
++	assert.Equal(t, 1, synced)
++}
+diff -ruN /opt/pristine/workspace/pmg/internal/audit/cloud_sink.go ./internal/audit/cloud_sink.go
+--- /opt/pristine/workspace/pmg/internal/audit/cloud_sink.go	2026-10-26 09:29:25.000000000 +0000
++++ ./internal/audit/cloud_sink.go	2026-10-28 17:33:53.000000000 +0000
+@@ -27,7 +27,7 @@
+ 
+ func newCloudSink(cfg *config.RuntimeConfig, ciResolver CloudSinkCIResolver) (*cloudSink, error) {
+ 	emitter, err := endpointsync.NewEventEmitterClient("pmg", pmgToolVersion(),
+-		endpointsync.WithWALPath(cfg.CloudSyncDBPath()))
++		cloudSyncOptions(cfg.CloudSyncDBPath())...)
+ 	if err != nil {
+ 		return nil, err
+ 	}

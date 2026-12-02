@@ -1,0 +1,180 @@
+{
+  "id": "35afb8c8-f3e6-4d0a-930c-4e4561159d05",
+  "task_name": "ethara/envora-safedep-pmg-cloud-host-dedup",
+  "trial_name": "09488c88-c143-5a07-874f-efb89c3f__QAR9Ht8",
+  "trial_uri": "file:///Users/macbookpro/Documents/workspace/banana/envora/harness/output/2026-10-28__22-54-17/09488c88-c143-5a07-874f-efb89c3f__QAR9Ht8",
+  "task_id": {
+    "path": "/var/folders/90/g8bvkw253zj9wwlmjb7v1fxc0000gn/T/harbor_task.ozsabgba/09488c88-c143-5a07-874f-efb89c3faee9"
+  },
+  "source": null,
+  "task_checksum": "30dd56f1070c47eadc09e6f7c3043247dc0ee77a46d1701b52a0e068eca09a77",
+  "config": {
+    "task": {
+      "path": "/var/folders/90/g8bvkw253zj9wwlmjb7v1fxc0000gn/T/harbor_task.ozsabgba/09488c88-c143-5a07-874f-efb89c3faee9",
+      "git_url": null,
+      "git_commit_id": null,
+      "name": null,
+      "ref": null,
+      "overwrite": false,
+      "download_dir": null,
+      "source": null
+    },
+    "trial_name": "09488c88-c143-5a07-874f-efb89c3f__QAR9Ht8",
+    "trials_dir": "/Users/macbookpro/Documents/workspace/banana/envora/harness/output/2026-10-28__22-54-17",
+    "install_only": false,
+    "timeout_multiplier": 1.0,
+    "agent_timeout_multiplier": null,
+    "verifier_timeout_multiplier": null,
+    "agent_setup_timeout_multiplier": null,
+    "environment_build_timeout_multiplier": 4.0,
+    "agent": {
+      "name": "crossrepo_harness.adapters.reasoning_openhands_sdk:ReasoningOpenHandsSDK",
+      "import_path": null,
+      "model_name": "bedrock/converse/arn:aws:bedrock:ap-south-1:426628337772:application-inference-profile/poseycrbyfql",
+      "base_url": null,
+      "model_api_key_name": null,
+      "model_api_format": null,
+      "skip_model_parsing": false,
+      "n_concurrent": null,
+      "concurrency_group": null,
+      "skills": [],
+      "override_timeout_sec": null,
+      "override_setup_timeout_sec": null,
+      "max_timeout_sec": null,
+      "resume_trajectory": false,
+      "load_trajectory": null,
+      "extra_allowed_hosts": [
+        "bedrock-runtime.ap-south-1.amazonaws.com"
+      ],
+      "kwargs": {
+        "config": {
+          "log_completions": true,
+          "log_completions_folder": "/logs/agent/completions"
+        }
+      },
+      "env": {
+        "LLM_API_KEY": "ABSK****T0=",
+        "AWS_BEARER_TOKEN_BEDROCK": "${AWS_BEARER_TOKEN_BEDROCK}",
+        "AWS_REGION": "ap-south-1",
+        "LLM_DROP_PARAMS": "true",
+        "ENVORA_LITELLM_MODELS": "{\"arn:aws:bedrock:ap-south-1:426628337772:application-inference-profile/poseycrbyfql\":{\"cache_creation_input_token_cost\":2.1e-06,\"cache_creation_input_token_cost_batches\":1.05e-06,\"cache_creation_input_token_cost_flex\":1.05e-06,\"cache_creation_input_token_cost_priority\":3.675e-06,\"cache_read_input_token_cost\":3.12e-07,\"cache_read_input_token_cost_batches\":1.56e-07,\"cache_read_input_token_cost_flex\":1.56e-07,\"cache_read_input_token_cost_priority\":5.46e-07,\"input_cost_per_token\":1.68e-06,\"input_cost_per_token_batches\":8.4e-07,\"input_cost_per_token_flex\":8.4e-07,\"input_cost_per_token_priority\":2.94e-06,\"litellm_provider\":\"bedrock_converse\",\"max_input_tokens\":1000000,\"max_output_tokens\":128000,\"mode\":\"chat\",\"output_cost_per_token\":5.28e-06,\"output_cost_per_token_batches\":2.64e-06,\"output_cost_per_token_flex\":2.64e-06,\"output_cost_per_token_priority\":9.24e-06,\"source\":\"https://aws.amazon.com/bedrock/pricing/\",\"supports_audio_input\":false,\"supports_function_calling\":true,\"supports_native_structured_output\":true,\"supports_prompt_caching\":true,\"supports_reasoning\":true,\"supports_response_schema\":true,\"supports_system_messages\":true,\"supports_tool_choice\":true,\"supports_vision\":false,\"envora_model_id\":\"zai.glm-5.3\",\"envora_reasoning\":\"reasoning_effort\",\"envora_cache_points\":\"text-only\"}}",
+        "ENVORA_BEDROCK_THINKING": "default",
+        "LITELLM_LOCAL_MODEL_COST_MAP": "True"
+      },
+      "mcp_servers": []
+    },
+    "user_agent": null,
+    "environment": {
+      "type": "docker",
+      "import_path": null,
+      "force_build": false,
+      "delete": false,
+      "stream": false,
+      "cpu_enforcement_policy": "auto",
+      "memory_enforcement_policy": "auto",
+      "override_cpus": null,
+      "override_memory_mb": null,
+      "override_storage_mb": null,
+      "override_gpus": null,
+      "override_tpu": null,
+      "mounts": null,
+      "extra_docker_compose": [],
+      "kwargs": {},
+      "extra_allowed_hosts": []
+    },
+    "verifier": {
+      "override_timeout_sec": null,
+      "max_timeout_sec": null,
+      "env": {
+        "JUDGE_PROVIDER": "openai",
+        "JUDGE_MODEL": "gpt-6.1-sol",
+        "REWARDKIT_JUDGE": "openai/gpt-6.1-sol",
+        "CLAUDE_CODE_OAUTH_TOKEN": "",
+        "OPENAI_BASE_URL": "http://host.docker.internal:8788/v1",
+        "OPENAI_API_KEY": "5oaU****Ho0"
+      },
+      "disable": false
+    },
+    "artifacts": [],
+    "extra_instruction_paths": [],
+    "extra_instructions": [],
+    "job_id": "9e10f9db-eb63-4f7c-9e25-3f0a19570f95",
+    "source_trial": null
+  },
+  "agent_info": {
+    "name": "openhands-sdk",
+    "version": "\u001b[1;31mProvider List: https://docs.litellm.ai/docs/providers\u001b[0m\n\n\n\u001b[1;31mProvider List: https://docs.litellm.ai/docs/providers\u001b[0m\n\n\n\u001b[1;31mProvider List: https://docs.litellm.ai/docs/providers\u001b[0m\n\n\n\u001b[1;31mProvider List: https://docs.litellm.ai/docs/providers\u001b[0m\n\n1.58.2",
+    "model_info": {
+      "name": "converse/arn:aws:bedrock:ap-south-1:426628337772:application-inference-profile/poseycrbyfql",
+      "provider": "amazon-bedrock"
+    }
+  },
+  "agent_result": {
+    "n_input_tokens": 2146362,
+    "n_cache_tokens": 2068338,
+    "n_output_tokens": 20187,
+    "cost_usd": 0.8863894560000002,
+    "model_usage": null,
+    "rollout_details": null,
+    "metadata": null
+  },
+  "verifier_result": {
+    "rewards": {
+      "reward": 0.6,
+      "final_score": 0.62987,
+      "outcome": 0.6,
+      "process": 0.928571,
+      "resolved": 0,
+      "all_f2p_green": 0,
+      "all_p2p_green": 1,
+      "reference_ok": 0,
+      "constraints": 1.0,
+      "tamper": 0,
+      "gate": 1,
+      "alpha": 0.045455,
+      "n_targets": 10,
+      "min_outcome_gap": 0.1,
+      "judge_reward": 0.8571428571428571
+    },
+    "assay": {
+      "score_deterministic": 0.9375,
+      "gate": 1,
+      "if_score": null,
+      "if_status": "absent",
+      "verifier_mode": "separate",
+      "verifier_trusted": true
+    }
+  },
+  "verifier_environment_mode": "separate",
+  "exception_info": null,
+  "started_at": "2026-10-28T17:24:21.848452Z",
+  "finished_at": "2026-10-28T17:44:11.623650Z",
+  "environment_setup": {
+    "started_at": "2026-10-28T17:24:21.989014Z",
+    "finished_at": "2026-10-28T17:24:26.079224Z"
+  },
+  "agent_setup": {
+    "started_at": "2026-10-28T17:24:26.081402Z",
+    "finished_at": "2026-10-28T17:24:37.188903Z"
+  },
+  "agent_execution": {
+    "started_at": "2026-10-28T17:24:37.191794Z",
+    "finished_at": "2026-10-28T17:41:32.742318Z"
+  },
+  "verifier": {
+    "started_at": "2026-10-28T17:41:45.741651Z",
+    "finished_at": "2026-10-28T17:44:11.623166Z"
+  },
+  "step_results": null,
+  "assay": {
+    "score_deterministic": 0.9375,
+    "gate": 1,
+    "if_score": null,
+    "if_status": "absent",
+    "verifier_mode": "separate",
+    "verifier_trusted": true
+  },
+  "sample_layout": {
+    "emitted_as": "zai-glm-5-3-run-qar9ht8"
+  }
+}

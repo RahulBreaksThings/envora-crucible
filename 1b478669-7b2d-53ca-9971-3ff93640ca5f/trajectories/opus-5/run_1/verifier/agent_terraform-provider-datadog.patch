@@ -1,0 +1,557 @@
+diff -ruN /opt/pristine/workspace/terraform-provider-datadog/AGENTS.md ./AGENTS.md
+--- /opt/pristine/workspace/terraform-provider-datadog/AGENTS.md	1970-01-01 00:00:00.000000000 +0000
++++ ./AGENTS.md	2026-10-29 06:43:24.000000000 +0000
+@@ -0,0 +1,27 @@
++# Repository notes
++
++## Plugin-framework resources (`datadog/fwprovider`)
++
++- New resources/data sources must be registered in the `Resources` /
++  `Datasources` slices in `datadog/fwprovider/framework_provider.go`.
++- The provider is served over protocol v5 (muxed with the SDKv2 provider), so
++  nested attributes (`schema.ListNestedAttribute`, ...) are rejected at
++  startup. Use `schema.ListAttribute` with a `types.ObjectType` element type
++  (or blocks) instead. Running the built provider binary directly surfaces
++  these schema errors.
++- Shared helpers live in `datadog/internal/utils` (`ResourceIDAttribute`,
++  `FrameworkErrorDiag`, `CheckForUnparsed`, `ConvertToSha256`) and
++  `datadog/internal/validators` (e.g. `TimeFormatValidator(time.RFC3339)`).
++
++## Docs
++
++- `docs/` is generated: `go install github.com/hashicorp/terraform-plugin-docs/cmd/tfplugindocs`
++  then run `tfplugindocs generate` (or `make docs`). Examples picked up from
++  `examples/resources/<name>/resource.tf`, `.../import.sh` and
++  `examples/data-sources/<name>/data-source.tf`.
++
++## Acceptance tests
++
++- Tests in `datadog/tests` replay HTTP cassettes (`RECORD=false`) and match on
++  method, URL **and** exact request body, so request payloads must match the
++  recordings byte for byte.
+diff -ruN /opt/pristine/workspace/terraform-provider-datadog/datadog/fwprovider/data_source_datadog_security_monitoring_suppressions.go ./datadog/fwprovider/data_source_datadog_security_monitoring_suppressions.go
+--- /opt/pristine/workspace/terraform-provider-datadog/datadog/fwprovider/data_source_datadog_security_monitoring_suppressions.go	1970-01-01 00:00:00.000000000 +0000
++++ ./datadog/fwprovider/data_source_datadog_security_monitoring_suppressions.go	2026-10-29 06:43:24.000000000 +0000
+@@ -0,0 +1,117 @@
++package fwprovider
++
++import (
++	"context"
++	"strings"
++	"time"
++
++	"github.com/DataDog/datadog-api-client-go/v2/api/datadogV2"
++	"github.com/hashicorp/terraform-plugin-framework/attr"
++	"github.com/hashicorp/terraform-plugin-framework/datasource"
++	"github.com/hashicorp/terraform-plugin-framework/datasource/schema"
++	"github.com/hashicorp/terraform-plugin-framework/types"
++
++	"github.com/terraform-providers/terraform-provider-datadog/datadog/internal/utils"
++)
++
++var (
++	_ datasource.DataSourceWithConfigure = &securityMonitoringSuppressionsDataSource{}
++)
++
++type securityMonitoringSuppressionsDataSourceModel struct {
++	Id             types.String                          `tfsdk:"id"`
++	SuppressionIds []string                              `tfsdk:"suppression_ids"`
++	Suppressions   []*securityMonitoringSuppressionModel `tfsdk:"suppressions"`
++}
++
++type securityMonitoringSuppressionsDataSource struct {
++	api  *datadogV2.SecurityMonitoringApi
++	auth context.Context
++}
++
++func NewSecurityMonitoringSuppressionDataSource() datasource.DataSource {
++	return &securityMonitoringSuppressionsDataSource{}
++}
++
++func (r *securityMonitoringSuppressionsDataSource) Configure(_ context.Context, request datasource.ConfigureRequest, _ *datasource.ConfigureResponse) {
++	providerData := request.ProviderData.(*FrameworkProvider)
++	r.api = providerData.DatadogApiInstances.GetSecurityMonitoringApiV2()
++	r.auth = providerData.Auth
++}
++
++func (*securityMonitoringSuppressionsDataSource) Metadata(_ context.Context, _ datasource.MetadataRequest, response *datasource.MetadataResponse) {
++	response.TypeName = "security_monitoring_suppressions"
++}
++
++func (*securityMonitoringSuppressionsDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, response *datasource.SchemaResponse) {
++	response.Schema = schema.Schema{
++		Description: "Use this data source to retrieve information about existing suppression rules, and use them in other resources.",
++		Attributes: map[string]schema.Attribute{
++			"id": utils.ResourceIDAttribute(),
++			"suppression_ids": schema.ListAttribute{
++				Computed:    true,
++				Description: "List of IDs of suppressions.",
++				ElementType: types.StringType,
++			},
++			"suppressions": schema.ListAttribute{
++				Computed:    true,
++				Description: "List of suppressions.",
++				ElementType: types.ObjectType{
++					AttrTypes: map[string]attr.Type{
++						"id":                types.StringType,
++						"name":              types.StringType,
++						"description":       types.StringType,
++						"enabled":           types.BoolType,
++						"expiration_date":   types.StringType,
++						"rule_query":        types.StringType,
++						"suppression_query": types.StringType,
++					},
++				},
++			},
++		},
++	}
++}
++
++func (r *securityMonitoringSuppressionsDataSource) Read(ctx context.Context, _ datasource.ReadRequest, response *datasource.ReadResponse) {
++	var state securityMonitoringSuppressionsDataSourceModel
++
++	res, _, err := r.api.ListSecurityMonitoringSuppressions(r.auth)
++	if err != nil {
++		response.Diagnostics.Append(utils.FrameworkErrorDiag(err, "error listing security monitoring suppressions"))
++		return
++	}
++	if err := utils.CheckForUnparsed(res); err != nil {
++		response.Diagnostics.AddError("response contains unparsed object", err.Error())
++		return
++	}
++
++	data := res.GetData()
++	suppressionIds := make([]string, len(data))
++	suppressions := make([]*securityMonitoringSuppressionModel, len(data))
++
++	for idx, suppression := range data {
++		suppressionIds[idx] = suppression.GetId()
++
++		suppressionModel := &securityMonitoringSuppressionModel{
++			Id: types.StringValue(suppression.GetId()),
++		}
++
++		attributes := suppression.GetAttributes()
++		suppressionModel.Name = types.StringValue(attributes.GetName())
++		suppressionModel.Description = types.StringValue(attributes.GetDescription())
++		suppressionModel.Enabled = types.BoolValue(attributes.GetEnabled())
++		if expirationDate, ok := attributes.GetExpirationDateOk(); ok {
++			suppressionModel.ExpirationDate = types.StringValue(time.UnixMilli(*expirationDate).UTC().Format(time.RFC3339))
++		}
++		suppressionModel.RuleQuery = types.StringValue(attributes.GetRuleQuery())
++		suppressionModel.SuppressionQuery = types.StringValue(attributes.GetSuppressionQuery())
++
++		suppressions[idx] = suppressionModel
++	}
++
++	state.Id = types.StringValue(utils.ConvertToSha256(strings.Join(suppressionIds, "")))
++	state.SuppressionIds = suppressionIds
++	state.Suppressions = suppressions
++
++	response.Diagnostics.Append(response.State.Set(ctx, &state)...)
++}
+diff -ruN /opt/pristine/workspace/terraform-provider-datadog/datadog/fwprovider/framework_provider.go ./datadog/fwprovider/framework_provider.go
+--- /opt/pristine/workspace/terraform-provider-datadog/datadog/fwprovider/framework_provider.go	2026-10-27 08:42:07.000000000 +0000
++++ ./datadog/fwprovider/framework_provider.go	2026-10-29 06:43:24.000000000 +0000
+@@ -49,6 +49,7 @@
+ 	NewIpAllowListResource,
+ 	NewRestrictionPolicyResource,
+ 	NewRumApplicationResource,
++	NewSecurityMonitoringSuppressionResource,
+ 	NewSensitiveDataScannerGroupOrder,
+ 	NewServiceAccountApplicationKeyResource,
+ 	NewSpansMetricResource,
+@@ -71,6 +72,7 @@
+ 	NewHostsDataSource,
+ 	NewIPRangesDataSource,
+ 	NewRumApplicationDataSource,
++	NewSecurityMonitoringSuppressionDataSource,
+ 	NewSensitiveDataScannerGroupOrderDatasource,
+ 	NewDatadogUsersDataSource,
+ }
+diff -ruN /opt/pristine/workspace/terraform-provider-datadog/datadog/fwprovider/resource_datadog_security_monitoring_suppression.go ./datadog/fwprovider/resource_datadog_security_monitoring_suppression.go
+--- /opt/pristine/workspace/terraform-provider-datadog/datadog/fwprovider/resource_datadog_security_monitoring_suppression.go	1970-01-01 00:00:00.000000000 +0000
++++ ./datadog/fwprovider/resource_datadog_security_monitoring_suppression.go	2026-10-29 06:43:24.000000000 +0000
+@@ -0,0 +1,262 @@
++package fwprovider
++
++import (
++	"context"
++	"time"
++
++	"github.com/DataDog/datadog-api-client-go/v2/api/datadogV2"
++	frameworkPath "github.com/hashicorp/terraform-plugin-framework/path"
++	"github.com/hashicorp/terraform-plugin-framework/resource"
++	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
++	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
++	"github.com/hashicorp/terraform-plugin-framework/types"
++
++	"github.com/terraform-providers/terraform-provider-datadog/datadog/internal/utils"
++	"github.com/terraform-providers/terraform-provider-datadog/datadog/internal/validators"
++)
++
++var (
++	_ resource.ResourceWithConfigure   = &securityMonitoringSuppressionResource{}
++	_ resource.ResourceWithImportState = &securityMonitoringSuppressionResource{}
++)
++
++type securityMonitoringSuppressionModel struct {
++	Id               types.String `tfsdk:"id"`
++	Name             types.String `tfsdk:"name"`
++	Description      types.String `tfsdk:"description"`
++	Enabled          types.Bool   `tfsdk:"enabled"`
++	ExpirationDate   types.String `tfsdk:"expiration_date"`
++	RuleQuery        types.String `tfsdk:"rule_query"`
++	SuppressionQuery types.String `tfsdk:"suppression_query"`
++}
++
++type securityMonitoringSuppressionResource struct {
++	api  *datadogV2.SecurityMonitoringApi
++	auth context.Context
++}
++
++func NewSecurityMonitoringSuppressionResource() resource.Resource {
++	return &securityMonitoringSuppressionResource{}
++}
++
++func (r *securityMonitoringSuppressionResource) Configure(_ context.Context, request resource.ConfigureRequest, _ *resource.ConfigureResponse) {
++	providerData := request.ProviderData.(*FrameworkProvider)
++	r.api = providerData.DatadogApiInstances.GetSecurityMonitoringApiV2()
++	r.auth = providerData.Auth
++}
++
++func (r *securityMonitoringSuppressionResource) Metadata(_ context.Context, _ resource.MetadataRequest, response *resource.MetadataResponse) {
++	response.TypeName = "security_monitoring_suppression"
++}
++
++func (r *securityMonitoringSuppressionResource) Schema(_ context.Context, _ resource.SchemaRequest, response *resource.SchemaResponse) {
++	response.Schema = schema.Schema{
++		Description: "Provides a Datadog Security Monitoring Suppression API resource. It can be used to create and manage Datadog security monitoring suppression rules.",
++		Attributes: map[string]schema.Attribute{
++			"id": utils.ResourceIDAttribute(),
++			"name": schema.StringAttribute{
++				Required:    true,
++				Description: "The name of the suppression rule.",
++			},
++			"description": schema.StringAttribute{
++				Optional:    true,
++				Description: "A description for the suppression rule.",
++			},
++			"enabled": schema.BoolAttribute{
++				Required:    true,
++				Description: "Whether the suppression rule is enabled.",
++			},
++			"expiration_date": schema.StringAttribute{
++				Optional:    true,
++				Description: "A RFC3339 timestamp giving an expiration date for the suppression rule. After this date, it won't suppress signals anymore.",
++				Validators: []validator.String{
++					validators.TimeFormatValidator(time.RFC3339),
++				},
++			},
++			"rule_query": schema.StringAttribute{
++				Required:    true,
++				Description: "The rule query of the suppression rule, with the same syntax as the search bar for detection rules.",
++			},
++			"suppression_query": schema.StringAttribute{
++				Required:    true,
++				Description: "The suppression query of the suppression rule. If a signal matches this query, it is suppressed and not triggered. Same syntax as the queries to search signals in the signal explorer.",
++			},
++		},
++	}
++}
++
++func (r *securityMonitoringSuppressionResource) ImportState(ctx context.Context, request resource.ImportStateRequest, response *resource.ImportStateResponse) {
++	resource.ImportStatePassthroughID(ctx, frameworkPath.Root("id"), request, response)
++}
++
++func (r *securityMonitoringSuppressionResource) Create(ctx context.Context, request resource.CreateRequest, response *resource.CreateResponse) {
++	var state securityMonitoringSuppressionModel
++	response.Diagnostics.Append(request.Plan.Get(ctx, &state)...)
++	if response.Diagnostics.HasError() {
++		return
++	}
++
++	suppressionPayload, err := r.buildCreateSecurityMonitoringSuppressionPayload(&state)
++	if err != nil {
++		response.Diagnostics.AddError("error while parsing resource", err.Error())
++		return
++	}
++
++	res, _, err := r.api.CreateSecurityMonitoringSuppression(r.auth, *suppressionPayload)
++	if err != nil {
++		response.Diagnostics.Append(utils.FrameworkErrorDiag(err, "error creating security monitoring suppression"))
++		return
++	}
++	if err := utils.CheckForUnparsed(res); err != nil {
++		response.Diagnostics.AddError("response contains unparsed object", err.Error())
++		return
++	}
++
++	r.updateStateFromResponse(ctx, &state, &res)
++	response.Diagnostics.Append(response.State.Set(ctx, &state)...)
++}
++
++func (r *securityMonitoringSuppressionResource) Read(ctx context.Context, request resource.ReadRequest, response *resource.ReadResponse) {
++	var state securityMonitoringSuppressionModel
++	response.Diagnostics.Append(request.State.Get(ctx, &state)...)
++	if response.Diagnostics.HasError() {
++		return
++	}
++
++	res, httpResponse, err := r.api.GetSecurityMonitoringSuppression(r.auth, state.Id.ValueString())
++	if err != nil {
++		if httpResponse != nil && httpResponse.StatusCode == 404 {
++			response.State.RemoveResource(ctx)
++			return
++		}
++		response.Diagnostics.Append(utils.FrameworkErrorDiag(err, "error fetching security monitoring suppression"))
++		return
++	}
++	if err := utils.CheckForUnparsed(res); err != nil {
++		response.Diagnostics.AddError("response contains unparsed object", err.Error())
++		return
++	}
++
++	r.updateStateFromResponse(ctx, &state, &res)
++	response.Diagnostics.Append(response.State.Set(ctx, &state)...)
++}
++
++func (r *securityMonitoringSuppressionResource) Update(ctx context.Context, request resource.UpdateRequest, response *resource.UpdateResponse) {
++	var state securityMonitoringSuppressionModel
++	response.Diagnostics.Append(request.Plan.Get(ctx, &state)...)
++	if response.Diagnostics.HasError() {
++		return
++	}
++
++	suppressionPayload, err := r.buildUpdateSecurityMonitoringSuppressionPayload(&state)
++	if err != nil {
++		response.Diagnostics.AddError("error while parsing resource", err.Error())
++		return
++	}
++
++	res, _, err := r.api.UpdateSecurityMonitoringSuppression(r.auth, state.Id.ValueString(), *suppressionPayload)
++	if err != nil {
++		response.Diagnostics.Append(utils.FrameworkErrorDiag(err, "error updating security monitoring suppression"))
++		return
++	}
++	if err := utils.CheckForUnparsed(res); err != nil {
++		response.Diagnostics.AddError("response contains unparsed object", err.Error())
++		return
++	}
++
++	r.updateStateFromResponse(ctx, &state, &res)
++	response.Diagnostics.Append(response.State.Set(ctx, &state)...)
++}
++
++func (r *securityMonitoringSuppressionResource) Delete(ctx context.Context, request resource.DeleteRequest, response *resource.DeleteResponse) {
++	var state securityMonitoringSuppressionModel
++	response.Diagnostics.Append(request.State.Get(ctx, &state)...)
++	if response.Diagnostics.HasError() {
++		return
++	}
++
++	httpResponse, err := r.api.DeleteSecurityMonitoringSuppression(r.auth, state.Id.ValueString())
++	if err != nil {
++		if httpResponse != nil && httpResponse.StatusCode == 404 {
++			return
++		}
++		response.Diagnostics.Append(utils.FrameworkErrorDiag(err, "error deleting security monitoring suppression"))
++	}
++}
++
++func (r *securityMonitoringSuppressionResource) buildCreateSecurityMonitoringSuppressionPayload(state *securityMonitoringSuppressionModel) (*datadogV2.SecurityMonitoringSuppressionCreateRequest, error) {
++	name := state.Name.ValueString()
++	description := state.Description.ValueString()
++	enabled := state.Enabled.ValueBool()
++	ruleQuery := state.RuleQuery.ValueString()
++	suppressionQuery := state.SuppressionQuery.ValueString()
++
++	attributes := datadogV2.NewSecurityMonitoringSuppressionCreateAttributes(enabled, name, ruleQuery, suppressionQuery)
++	attributes.SetDescription(description)
++
++	if !state.ExpirationDate.IsNull() {
++		expirationDate, err := parseSuppressionExpirationDate(state.ExpirationDate.ValueString())
++		if err != nil {
++			return nil, err
++		}
++		attributes.SetExpirationDate(expirationDate)
++	}
++
++	data := datadogV2.NewSecurityMonitoringSuppressionCreateData(*attributes, datadogV2.SECURITYMONITORINGSUPPRESSIONTYPE_SUPPRESSIONS)
++	return datadogV2.NewSecurityMonitoringSuppressionCreateRequest(*data), nil
++}
++
++func (r *securityMonitoringSuppressionResource) buildUpdateSecurityMonitoringSuppressionPayload(state *securityMonitoringSuppressionModel) (*datadogV2.SecurityMonitoringSuppressionUpdateRequest, error) {
++	attributes := datadogV2.NewSecurityMonitoringSuppressionUpdateAttributes()
++	attributes.SetName(state.Name.ValueString())
++	attributes.SetDescription(state.Description.ValueString())
++	attributes.SetEnabled(state.Enabled.ValueBool())
++	attributes.SetRuleQuery(state.RuleQuery.ValueString())
++	attributes.SetSuppressionQuery(state.SuppressionQuery.ValueString())
++
++	if state.ExpirationDate.IsNull() {
++		attributes.SetExpirationDateNil()
++	} else {
++		expirationDate, err := parseSuppressionExpirationDate(state.ExpirationDate.ValueString())
++		if err != nil {
++			return nil, err
++		}
++		attributes.SetExpirationDate(expirationDate)
++	}
++
++	data := datadogV2.NewSecurityMonitoringSuppressionUpdateData(*attributes, datadogV2.SECURITYMONITORINGSUPPRESSIONTYPE_SUPPRESSIONS)
++	return datadogV2.NewSecurityMonitoringSuppressionUpdateRequest(*data), nil
++}
++
++func (r *securityMonitoringSuppressionResource) updateStateFromResponse(ctx context.Context, state *securityMonitoringSuppressionModel, res *datadogV2.SecurityMonitoringSuppressionResponse) {
++	state.Id = types.StringValue(res.Data.GetId())
++
++	attributes := res.Data.Attributes
++
++	state.Name = types.StringValue(attributes.GetName())
++
++	if description, ok := attributes.GetDescriptionOk(); ok && *description != "" {
++		state.Description = types.StringValue(*description)
++	} else {
++		state.Description = types.StringNull()
++	}
++
++	state.Enabled = types.BoolValue(attributes.GetEnabled())
++
++	if expirationDate, ok := attributes.GetExpirationDateOk(); ok {
++		state.ExpirationDate = types.StringValue(time.UnixMilli(*expirationDate).UTC().Format(time.RFC3339))
++	} else {
++		state.ExpirationDate = types.StringNull()
++	}
++
++	state.RuleQuery = types.StringValue(attributes.GetRuleQuery())
++	state.SuppressionQuery = types.StringValue(attributes.GetSuppressionQuery())
++}
++
++func parseSuppressionExpirationDate(expirationDate string) (int64, error) {
++	parsed, err := time.Parse(time.RFC3339, expirationDate)
++	if err != nil {
++		return 0, err
++	}
++	return parsed.UnixMilli(), nil
++}
+diff -ruN /opt/pristine/workspace/terraform-provider-datadog/docs/data-sources/security_monitoring_suppressions.md ./docs/data-sources/security_monitoring_suppressions.md
+--- /opt/pristine/workspace/terraform-provider-datadog/docs/data-sources/security_monitoring_suppressions.md	1970-01-01 00:00:00.000000000 +0000
++++ ./docs/data-sources/security_monitoring_suppressions.md	2026-10-29 06:43:24.000000000 +0000
+@@ -0,0 +1,39 @@
++---
++# generated by https://github.com/hashicorp/terraform-plugin-docs
++page_title: "datadog_security_monitoring_suppressions Data Source - terraform-provider-datadog"
++subcategory: ""
++description: |-
++  Use this data source to retrieve information about existing suppression rules, and use them in other resources.
++---
++
++# datadog_security_monitoring_suppressions (Data Source)
++
++Use this data source to retrieve information about existing suppression rules, and use them in other resources.
++
++## Example Usage
++
++```terraform
++data "datadog_security_monitoring_suppressions" "my_suppressions" {}
++```
++
++<!-- schema generated by tfplugindocs -->
++## Schema
++
++### Read-Only
++
++- `id` (String) The ID of this resource.
++- `suppression_ids` (List of String) List of IDs of suppressions.
++- `suppressions` (List of Object) List of suppressions. (see [below for nested schema](#nestedatt--suppressions))
++
++<a id="nestedatt--suppressions"></a>
++### Nested Schema for `suppressions`
++
++Read-Only:
++
++- `description` (String)
++- `enabled` (Boolean)
++- `expiration_date` (String)
++- `id` (String)
++- `name` (String)
++- `rule_query` (String)
++- `suppression_query` (String)
+diff -ruN /opt/pristine/workspace/terraform-provider-datadog/docs/resources/security_monitoring_suppression.md ./docs/resources/security_monitoring_suppression.md
+--- /opt/pristine/workspace/terraform-provider-datadog/docs/resources/security_monitoring_suppression.md	1970-01-01 00:00:00.000000000 +0000
++++ ./docs/resources/security_monitoring_suppression.md	2026-10-29 06:43:24.000000000 +0000
+@@ -0,0 +1,51 @@
++---
++# generated by https://github.com/hashicorp/terraform-plugin-docs
++page_title: "datadog_security_monitoring_suppression Resource - terraform-provider-datadog"
++subcategory: ""
++description: |-
++  Provides a Datadog Security Monitoring Suppression API resource. It can be used to create and manage Datadog security monitoring suppression rules.
++---
++
++# datadog_security_monitoring_suppression (Resource)
++
++Provides a Datadog Security Monitoring Suppression API resource. It can be used to create and manage Datadog security monitoring suppression rules.
++
++## Example Usage
++
++```terraform
++resource "datadog_security_monitoring_suppression" "suppression_tf" {
++  name              = "My suppression rule"
++  description       = "Suppression rule for low severity signals on the staging environment"
++  enabled           = true
++  expiration_date   = "2024-12-31T12:00:00Z"
++  rule_query        = "severity:low source:cloudtrail"
++  suppression_query = "env:staging"
++}
++```
++
++<!-- schema generated by tfplugindocs -->
++## Schema
++
++### Required
++
++- `enabled` (Boolean) Whether the suppression rule is enabled.
++- `name` (String) The name of the suppression rule.
++- `rule_query` (String) The rule query of the suppression rule, with the same syntax as the search bar for detection rules.
++- `suppression_query` (String) The suppression query of the suppression rule. If a signal matches this query, it is suppressed and not triggered. Same syntax as the queries to search signals in the signal explorer.
++
++### Optional
++
++- `description` (String) A description for the suppression rule.
++- `expiration_date` (String) A RFC3339 timestamp giving an expiration date for the suppression rule. After this date, it won't suppress signals anymore.
++
++### Read-Only
++
++- `id` (String) The ID of this resource.
++
++## Import
++
++Import is supported using the following syntax:
++
++```shell
++terraform import datadog_security_monitoring_suppression.suppression_tf m0o-hto-lkb
++```
+diff -ruN /opt/pristine/workspace/terraform-provider-datadog/examples/data-sources/datadog_security_monitoring_suppressions/data-source.tf ./examples/data-sources/datadog_security_monitoring_suppressions/data-source.tf
+--- /opt/pristine/workspace/terraform-provider-datadog/examples/data-sources/datadog_security_monitoring_suppressions/data-source.tf	1970-01-01 00:00:00.000000000 +0000
++++ ./examples/data-sources/datadog_security_monitoring_suppressions/data-source.tf	2026-10-29 06:43:24.000000000 +0000
+@@ -0,0 +1 @@
++data "datadog_security_monitoring_suppressions" "my_suppressions" {}
+diff -ruN /opt/pristine/workspace/terraform-provider-datadog/examples/resources/datadog_security_monitoring_suppression/import.sh ./examples/resources/datadog_security_monitoring_suppression/import.sh
+--- /opt/pristine/workspace/terraform-provider-datadog/examples/resources/datadog_security_monitoring_suppression/import.sh	1970-01-01 00:00:00.000000000 +0000
++++ ./examples/resources/datadog_security_monitoring_suppression/import.sh	2026-10-29 06:43:24.000000000 +0000
+@@ -0,0 +1 @@
++terraform import datadog_security_monitoring_suppression.suppression_tf m0o-hto-lkb
+diff -ruN /opt/pristine/workspace/terraform-provider-datadog/examples/resources/datadog_security_monitoring_suppression/resource.tf ./examples/resources/datadog_security_monitoring_suppression/resource.tf
+--- /opt/pristine/workspace/terraform-provider-datadog/examples/resources/datadog_security_monitoring_suppression/resource.tf	1970-01-01 00:00:00.000000000 +0000
++++ ./examples/resources/datadog_security_monitoring_suppression/resource.tf	2026-10-29 06:43:24.000000000 +0000
+@@ -0,0 +1,8 @@
++resource "datadog_security_monitoring_suppression" "suppression_tf" {
++  name              = "My suppression rule"
++  description       = "Suppression rule for low severity signals on the staging environment"
++  enabled           = true
++  expiration_date   = "2024-12-31T12:00:00Z"
++  rule_query        = "severity:low source:cloudtrail"
++  suppression_query = "env:staging"
++}

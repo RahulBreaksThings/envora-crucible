@@ -1,0 +1,174 @@
+schema_version = "1.4"
+
+[task]
+name = "ethara/envora-trpc-agent-go-a2a-v1-interface-alignment"
+project_id = "Envora-001"
+version = "1.0.0"
+
+[metadata]
+uuid = "ff961006-6a77-5a50-aecf-2360e47862ce"
+difficulty = "easy"
+authors = [
+    { name = "vaibhav.vaid64@ethara.ai" },
+    { name = "rahul.yadav@ethara.ai" },
+]
+tags = [
+  "crossrepo",
+  "go",
+  "source-level",
+  "trpc-group",
+  "trpc-a2a-go",
+  "read-across-edit-one",
+]
+supported_platforms = [
+  "linux/amd64",
+  "linux/arm64",
+]
+
+[metadata.provenance]
+target_repo = "trpc-group/trpc-agent-go"
+external_repo = "trpc-group/trpc-a2a-go"
+base_commit = "45f287cf7eaf3542db00ff4ba0087ca7d3df45b5"
+pr_url = "https://github.com/trpc-group/trpc-agent-go/pull/2472"
+
+[[repos]]
+name = "trpc-a2a-go"
+url = "https://github.com/trpc-group/trpc-a2a-go.git"
+commit = "aed2c1f02f9cb43e8d7eb9bd62f51585fbd2030a"
+path = "/workspace/trpc-a2a-go"
+editable_install = false
+install_order = 0
+sanitize_history = true
+
+[[repos]]
+name = "trpc-agent-go"
+url = "https://github.com/trpc-group/trpc-agent-go.git"
+commit = "45f287cf7eaf3542db00ff4ba0087ca7d3df45b5"
+path = "/workspace/trpc-agent-go"
+editable_install = true
+install_order = 1
+sanitize_history = true
+
+[environment]
+docker_image = "426628337772.dkr.ecr.ap-south-1.amazonaws.com/envora:ff961006-env-sdk-3146-9d526258@sha256:9d5262588b4ac4a9bfca1c30068446d481d9fb0f1257fb80b010105d674a2951"
+resolved_image_digest = "sha256:9d5262588b4ac4a9bfca1c30068446d481d9fb0f1257fb80b010105d674a2951"
+cpus = 4
+memory_mb = 8192
+storage_mb = 20480
+environment_form = "environment/Dockerfile"
+network_mode = "public"
+build_timeout_sec = 3600.0
+
+[agent]
+timeout_sec = 10800.0
+turn_budget = 600
+max_turns = 600
+network_mode = "allowlist"
+allowed_hosts = [ "192.168.64.1",]
+
+[verifier]
+timeout_sec = 2700.0
+environment_mode = "separate"
+network_mode = "allowlist"
+allowed_hosts = [ "api.anthropic.com", "api.openai.com",]
+
+[[verifier.collect]]
+command = "tar -C / -czf /tmp/agent_workspace.tgz workspace"
+service = "main"
+timeout_sec = 600.0
+
+[[artifacts]]
+source = "/tmp/agent_workspace.tgz"
+destination = "agent_workspace.tgz"
+
+[[artifacts]]
+source = "/logs/agent/trajectory.json"
+destination = "trajectory.json"
+
+[verifier.environment]
+docker_image = "426628337772.dkr.ecr.ap-south-1.amazonaws.com/envora:ff961006-verifier-alpha@sha256:4b963682fdeca5824113f20c2a151dc7646397679f67fe478e25b3de9b5c2cae"
+resolved_image_digest = "sha256:4b963682fdeca5824113f20c2a151dc7646397679f67fe478e25b3de9b5c2cae"
+network_mode = "allowlist"
+allowed_hosts = [ "api.anthropic.com", "api.openai.com",]
+build_timeout_sec = 3600.0
+os = "linux"
+cpus = 4
+memory_mb = 8192
+storage_mb = 20480
+
+[verifier.env]
+ANTHROPIC_API_KEY = "${ANTHROPIC_API_KEY:-}"
+ANTHROPIC_BASE_URL = "${ANTHROPIC_BASE_URL:-}"
+OPENAI_API_KEY = "${OPENAI_API_KEY:-}"
+OPENAI_BASE_URL = "${OPENAI_BASE_URL:-}"
+REWARDKIT_JUDGE = "${REWARDKIT_JUDGE:-}"
+REWARDKIT_REASONING_EFFORT = "${REWARDKIT_REASONING_EFFORT:-}"
+CLAUDE_CODE_OAUTH_TOKEN = "${CLAUDE_CODE_OAUTH_TOKEN:-}"
+
+[verifier.site_runtime]
+version = "3.1.0"
+capabilities = []
+
+[verifier.f2p_p2p]
+per_repo = true
+
+[[verifier.f2p_p2p.repo_tests]]
+repo = "trpc-agent-go"
+test_patch = "tests/outcome/test.patch"
+f2p_tests = [
+  "agent/a2aagent/v1/a2a_agent_test.go::TestNewDoesNotMutateSuppliedAgentCardInterfaceBackingArray",
+  "agent/a2aagent/v1/a2a_agent_test.go::TestNewPreservesSignedAgentCardPayload",
+  "agent/a2aagent/v1/agent_runtime_test.go::TestNewUsesPrimaryInterfaceBindingAndTenant",
+  "agent/a2aagent/v1/agent_runtime_test.go::TestNewSelectsFirstSupportedInterface",
+  "agent/a2aagent/v1/agent_runtime_test.go::TestNewExplicitClientOptionsOverrideAgentCardBinding",
+  "agent/a2aagent/v1/agent_runtime_test.go::TestNewRejectsIncompatibleProtocolVersions",
+  "agent/a2aagent/v1/agent_runtime_test.go::TestCompatibleProtocolVersion",
+  "server/a2a/v1/options_agent_card_test.go::TestNormalizeJSONRPCEndpoint",
+  "server/a2a/v1/server_mode_test.go::TestServerRoutesPrimarySupportedInterface",
+  "server/a2a/v1/server_mode_test.go::TestServerDoesNotMutateInputAgentCardInterfaces",
+  "server/a2a/v1/server_mode_test.go::TestServerRejectsSignedAgentCardRequiringNormalization",
+  "server/a2a/v1/server_mode_test.go::TestServerAcceptsExactSignedAgentCard",
+  "server/a2a/v1/server_mode_test.go::TestServerKeepsAdvertisedAndMountedJSONRPCEndpointAligned",
+  "server/a2a/v1/server_mode_test.go::TestNewAgentCardAdvertisesExactSubpathEndpoint",
+  "server/a2a/v1/server_mode_test.go::TestNewAgentCardAdvertisesV1JSONRPCInterface",
+]
+p2p_tests = [
+  "agent/a2aagent/v1/a2a_agent_test.go::TestRunNonStreamingRequestsNoTaskHistory",
+  "agent/a2aagent/v1/a2a_agent_test.go::TestServerAndAgentRoundTrip",
+  "agent/a2aagent/v1/a2a_agent_test.go::TestProcessStreamingEventsRequiresTaskEnd",
+  "agent/a2aagent/v1/a2a_agent_test.go::TestProcessStreamingEventsAcceptsTaskEnd",
+  "agent/a2aagent/v1/a2a_agent_test.go::TestProcessStreamingEventsAggregatesFileParts",
+  "agent/a2aagent/v1/a2a_agent_test.go::TestProcessStreamingEventsPreservesMixedContentPartOrder",
+  "agent/a2aagent/v1/a2a_agent_test.go::TestProcessStreamingEventsReplacesArtifactSnapshot",
+  "agent/a2aagent/v1/a2a_agent_test.go::TestProcessStreamingEventsPreservesCustomReplacementMessage",
+  "agent/a2aagent/v1/a2a_agent_test.go::TestMarkArtifactReplacementSnapshotMovesExtendedDeltaPayload",
+  "agent/a2aagent/v1/a2a_agent_test.go::TestNewUsesSuppliedAgentCardIdentityAndPrimaryURL",
+  "agent/a2aagent/v1/agent_runtime_test.go::TestNewDiscoversCardAndInstallsDefaultMapper",
+  "agent/a2aagent/v1/agent_runtime_test.go::TestNewDiscoversCardFromPathPrefixWithLegacyFallback",
+  "agent/a2aagent/v1/agent_runtime_test.go::TestRunValidationAndStreamingSelection",
+  "agent/a2aagent/v1/agent_runtime_test.go::TestRunRejectsInvalidRequestOptionBeforeNetwork",
+  "agent/a2aagent/v1/agent_runtime_test.go::TestStreamingSetupAndConverterErrorsBecomeEvents",
+  "agent/a2aagent/v1/agent_runtime_test.go::TestProcessStreamingEventsFlushesAndStopsOnTerminalError",
+  "agent/a2aagent/v1/agent_runtime_test.go::TestProcessStreamingEventsUsesBufferedResponseIDWhenFlushing",
+  "agent/a2aagent/v1/agent_runtime_test.go::TestProcessStreamingEventsFlushesV1ArtifactSnapshot",
+  "agent/a2aagent/v1/agent_runtime_test.go::TestProcessStreamingEventsSnapshotToolCallOwnsText",
+  "agent/a2aagent/v1/agent_runtime_test.go::TestProcessStreamingEventsConverterErrorAndCancellation",
+  "agent/a2aagent/v1/agent_runtime_test.go::TestStreamingLifecycleAndAggregationHelpers",
+  "server/a2a/v1/options_agent_card_test.go::TestAgentCardValidationToolsAndHandler",
+  "server/a2a/v1/options_agent_card_test.go::TestServerContextAuthenticationAndOptions",
+  "server/a2a/v1/options_agent_card_test.go::TestStateDeltaRoundTripAndInvalidInput",
+  "server/a2a/v1/server_mode_test.go::TestNewRequiresRunnerAndAgentCard",
+  "server/a2a/v1/server_mode_test.go::TestMessageProcessorManagerModes",
+  "server/a2a/v1/server_mode_test.go::TestConverterTaskEndStateIsRetained",
+  "server/a2a/v1/server_mode_test.go::TestResponseRewriterRunsBeforeTaskAggregation",
+  "server/a2a/v1/server_mode_test.go::TestResponseRewriterCanEmptyArtifactParts",
+  "server/a2a/v1/server_mode_test.go::TestTaskManagerBuilderPropagatesError",
+  "server/a2a/v1/server_mode_test.go::TestDataPartUsesJSONRepresentation",
+  "server/a2a/v1/server_mode_test.go::TestRunnerClosureBeforeCompletionFailsTask",
+  "server/a2a/v1/server_mode_test.go::TestTerminalAgentErrorFailsTaskByDefault",
+  "test/a2a_server_e2e_test.go::TestA2ARichEventCompatibilityE2E",
+  "test/a2a_task_e2e_test.go::TestA2ARetainingTaskManagerE2E",
+  "test/a2a_task_e2e_test.go::TestA2AStatelessTaskAPIBoundariesE2E",
+  "test/a2a_server_e2e_test.go::TestA2AProtocolVersionMatrixE2E",
+  "test/a2a_task_e2e_test.go::TestA2ARetainedTasksAreScopedByUser",
+]

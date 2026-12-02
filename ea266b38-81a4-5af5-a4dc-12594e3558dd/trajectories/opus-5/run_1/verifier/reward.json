@@ -1,0 +1,17 @@
+{
+  "reward": 0.0,
+  "final_score": 0.0,
+  "outcome": 0.0,
+  "process": 0.656656,
+  "resolved": 0,
+  "all_f2p_green": 1,
+  "all_p2p_green": 0,
+  "reference_ok": 0,
+  "constraints": 1.0,
+  "tamper": 0,
+  "gate": 0,
+  "alpha": 0.040001,
+  "n_targets": 48,
+  "min_outcome_gap": 0.08696,
+  "judge_reward": 0.7678571428571429
+}

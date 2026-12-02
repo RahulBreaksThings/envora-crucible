@@ -1,0 +1,975 @@
+diff -ruN /opt/pristine/workspace/parquet-go/variant/decoding.go ./variant/decoding.go
+--- /opt/pristine/workspace/parquet-go/variant/decoding.go	2026-10-25 09:23:41.000000000 +0000
++++ ./variant/decoding.go	2026-10-28 18:07:42.000000000 +0000
+@@ -5,6 +5,8 @@
+ 	"errors"
+ 	"fmt"
+ 	"math"
++	"sort"
++	"unicode/utf8"
+ )
+ 
+ // Decode decodes a variant value from its binary representation using the
+@@ -35,8 +37,13 @@
+ 		if len(data) < 1+length {
+ 			return Null(), 0, fmt.Errorf("variant value: short string length %d exceeds data", length)
+ 		}
+-		v := Value{basic: BasicShortString, str: string(data[1 : 1+length])}
+-		return v, 1 + length, nil
++		s := data[1 : 1+length]
++		if !utf8.Valid(s) {
++			return Null(), 0, errors.New("variant value: short string is not valid UTF-8")
++		}
++		// The short string basic type is semantically identical to the string
++		// primitive type, so both encodings decode to the same value.
++		return String(string(s)), 1 + length, nil
+ 	case BasicObject:
+ 		return decodeObject(m, header, data[1:])
+ 	case BasicArray:
+@@ -88,22 +95,26 @@
+ 		if len(data) < 4 {
+ 			return Null(), 0, errors.New("variant value: not enough data for string length")
+ 		}
+-		length := int(binary.LittleEndian.Uint32(data[:4]))
+-		if len(data) < 4+length {
++		length := uint64(binary.LittleEndian.Uint32(data[:4]))
++		if uint64(len(data)-4) < length {
+ 			return Null(), 0, fmt.Errorf("variant value: string length %d exceeds data", length)
+ 		}
+-		return String(string(data[4 : 4+length])), 5 + length, nil
++		s := data[4 : 4+int(length)]
++		if !utf8.Valid(s) {
++			return Null(), 0, errors.New("variant value: string is not valid UTF-8")
++		}
++		return String(string(s)), 5 + int(length), nil
+ 	case PrimitiveBinary:
+ 		if len(data) < 4 {
+ 			return Null(), 0, errors.New("variant value: not enough data for binary length")
+ 		}
+-		length := int(binary.LittleEndian.Uint32(data[:4]))
+-		if len(data) < 4+length {
++		length := uint64(binary.LittleEndian.Uint32(data[:4]))
++		if uint64(len(data)-4) < length {
+ 			return Null(), 0, fmt.Errorf("variant value: binary length %d exceeds data", length)
+ 		}
+ 		b := make([]byte, length)
+-		copy(b, data[4:4+length])
+-		return Binary(b), 5 + length, nil
++		copy(b, data[4:4+int(length)])
++		return Binary(b), 5 + int(length), nil
+ 	case PrimitiveDate:
+ 		if len(data) < 4 {
+ 			return Null(), 0, errors.New("variant value: not enough data for date")
+@@ -119,6 +130,16 @@
+ 			return Null(), 0, errors.New("variant value: not enough data for timestamp_ntz")
+ 		}
+ 		return TimestampNTZ(int64(binary.LittleEndian.Uint64(data[:8]))), 9, nil
++	case PrimitiveTimestampNanos:
++		if len(data) < 8 {
++			return Null(), 0, errors.New("variant value: not enough data for timestamp_nanos")
++		}
++		return TimestampNanos(int64(binary.LittleEndian.Uint64(data[:8]))), 9, nil
++	case PrimitiveTimestampNTZNanos:
++		if len(data) < 8 {
++			return Null(), 0, errors.New("variant value: not enough data for timestamp_ntz_nanos")
++		}
++		return TimestampNTZNanos(int64(binary.LittleEndian.Uint64(data[:8]))), 9, nil
+ 	case PrimitiveTime:
+ 		if len(data) < 8 {
+ 			return Null(), 0, errors.New("variant value: not enough data for time")
+@@ -158,136 +179,212 @@
+ 	}
+ }
+ 
+-func decodeObject(m Metadata, header byte, data []byte) (Value, int, error) {
+-	fieldIDSizeCode := (header >> 2) & 0x03
+-	offsetSzCode := (header >> 4) & 0x03
+-	isLarge := (header >> 6) & 0x01
++// decodeNumElements reads num_elements, whose width (1 or 4 bytes) is
++// determined by the is_large flag in the value header.
++func decodeNumElements(data []byte, size int) (n int64, pos int, err error) {
++	if size == 4 {
++		if len(data) < 4 {
++			return 0, 0, errors.New("variant value: not enough data for num_elements")
++		}
++		return int64(binary.LittleEndian.Uint32(data[:4])), 4, nil
++	}
++	if len(data) < 1 {
++		return 0, 0, errors.New("variant value: not enough data for num_elements")
++	}
++	return int64(data[0]), 1, nil
++}
+ 
+-	fieldIDSize := offsetSize(fieldIDSizeCode)
+-	offsetSz := offsetSize(offsetSzCode)
++// decodeValueOffsets reads the num_elements+1 field offsets of an object or
++// array. The number of elements has already been validated against the length
++// of the data, so the reads cannot fail and the allocation is bounded by the
++// size of the input.
++func decodeValueOffsets(data []byte, n, offsetSize int) (offsets []int, pos int, err error) {
++	offsets = make([]int, n+1)
++	for i := range offsets {
++		v, read, err := readUint(data[pos:], offsetSize)
++		if err != nil {
++			return nil, 0, fmt.Errorf("variant value: reading offset %d: %w", i, err)
++		}
++		offsets[i] = v
++		pos += read
++	}
++	return offsets, pos, nil
++}
+ 
+-	pos := 0
++// checkTiledValues verifies that the values of an object or array exactly tile
++// the byte range that their offsets declare: the last offset is the total size
++// of all the values, which may be stored in any order but must cover the range
++// without gaps or overlaps.
++func checkTiledValues(offsets, sizes []int, total int) error {
++	spans := make([][2]int, len(sizes))
++	for i, size := range sizes {
++		spans[i] = [2]int{offsets[i], offsets[i] + size}
++	}
++	sort.Slice(spans, func(i, j int) bool {
++		if spans[i][0] == spans[j][0] {
++			return spans[i][1] < spans[j][1]
++		}
++		return spans[i][0] < spans[j][0]
++	})
++	next := 0
++	for _, span := range spans {
++		if span[0] != next {
++			return fmt.Errorf("variant value: no value starts at byte offset %d of the value data", next)
++		}
++		next = span[1]
++	}
++	if next != total {
++		return fmt.Errorf("variant value: value data is %d bytes but the values only cover %d", total, next)
++	}
++	return nil
++}
+ 
+-	// Read num_elements
+-	var numElements int
++func decodeObject(m Metadata, header byte, data []byte) (Value, int, error) {
++	// Object value_header layout (bits 2-7 of the value_metadata byte):
++	//   bits 2-3: field_offset_size_minus_one
++	//   bits 4-5: field_id_size_minus_one
++	//   bit  6:   is_large
++	//   bit  7:   reserved (ignored)
++	fieldIDSize := offsetSize((header >> 4) & 0x03)
++	offsetSz := offsetSize((header >> 2) & 0x03)
++	isLarge := (header >> 6) & 0x01
++	numElemSize := 1
+ 	if isLarge == 1 {
+-		if len(data) < 4 {
+-			return Null(), 0, errors.New("variant value: not enough data for object num_elements")
+-		}
+-		numElements = int(binary.LittleEndian.Uint32(data[:4]))
+-		pos += 4
+-	} else {
+-		if len(data) < 1 {
+-			return Null(), 0, errors.New("variant value: not enough data for object num_elements")
+-		}
+-		numElements = int(data[0])
+-		pos += 1
++		numElemSize = 4
+ 	}
+ 
+-	// Read field IDs
+-	fieldIDs := make([]int, numElements)
+-	for i := range numElements {
+-		v, n, err := readUint(data[pos:], fieldIDSize)
++	numElements, pos, err := decodeNumElements(data, numElemSize)
++	if err != nil {
++		return Null(), 0, fmt.Errorf("variant value: reading object num_elements: %w", err)
++	}
++
++	// Reject counts that the input cannot possibly satisfy before allocating
++	// any memory sized by them.
++	minSize := int64(pos) + numElements*int64(fieldIDSize) + (numElements+1)*int64(offsetSz)
++	if minSize > int64(len(data)) {
++		return Null(), 0, fmt.Errorf("variant value: object with %d fields does not fit in %d bytes of data", numElements, len(data))
++	}
++	n := int(numElements)
++
++	fieldIDs := make([]int, n)
++	for i := range n {
++		v, read, err := readUint(data[pos:], fieldIDSize)
+ 		if err != nil {
+ 			return Null(), 0, fmt.Errorf("variant value: reading object field id %d: %w", i, err)
+ 		}
+ 		fieldIDs[i] = v
+-		pos += n
++		pos += read
+ 	}
+ 
+-	// Read offsets (numElements+1)
+-	offsets := make([]int, numElements+1)
+-	for i := range numElements + 1 {
+-		v, n, err := readUint(data[pos:], offsetSz)
+-		if err != nil {
+-			return Null(), 0, fmt.Errorf("variant value: reading object offset %d: %w", i, err)
+-		}
+-		offsets[i] = v
+-		pos += n
++	offsets, read, err := decodeValueOffsets(data[pos:], n, offsetSz)
++	if err != nil {
++		return Null(), 0, fmt.Errorf("variant value: reading object offsets: %w", err)
+ 	}
++	pos += read
+ 
+-	// Value data starts at pos
++	// The values of the object live in the byte range that the last offset
++	// declares, relative to the start of the value data.
+ 	valueDataStart := pos
++	totalValueSize := offsets[n]
++	if totalValueSize < 0 || valueDataStart+totalValueSize > len(data) {
++		return Null(), 0, fmt.Errorf("variant value: object value data of %d bytes exceeds the %d bytes of data", totalValueSize, len(data)-valueDataStart)
++	}
++	for _, off := range offsets {
++		if off < 0 || off > totalValueSize {
++			return Null(), 0, fmt.Errorf("variant value: object field offset %d is out of range [0, %d]", off, totalValueSize)
++		}
++	}
+ 
+-	fields := make([]Field, numElements)
+-	for i := range numElements {
++	fields := make([]Field, n)
++	sizes := make([]int, n)
++	prevName := ""
++	for i := range n {
+ 		name, err := m.Lookup(fieldIDs[i])
+ 		if err != nil {
+ 			return Null(), 0, fmt.Errorf("variant value: object field %d: %w", i, err)
+ 		}
+-
+-		valueStart := valueDataStart + offsets[i]
+-		valueEnd := valueDataStart + offsets[i+1]
+-		if valueStart > len(data) || valueEnd > len(data) || valueStart > valueEnd {
+-			return Null(), 0, fmt.Errorf("variant value: object field %d: invalid value offset", i)
++		// Field ids must be listed in lexicographic order of their names, and
++		// object field names must be unique.
++		if i > 0 && name <= prevName {
++			return Null(), 0, fmt.Errorf("variant value: object field names must be sorted and unique: %q follows %q", name, prevName)
+ 		}
++		prevName = name
+ 
+-		v, _, err := decodeValue(m, data[valueStart:valueEnd])
++		v, size, err := decodeValue(m, data[valueDataStart+offsets[i]:valueDataStart+totalValueSize])
+ 		if err != nil {
+ 			return Null(), 0, fmt.Errorf("variant value: object field %q: %w", name, err)
+ 		}
+-
+ 		fields[i] = Field{Name: name, Value: v}
++		sizes[i] = size
++	}
++
++	if err := checkTiledValues(offsets[:n], sizes, totalValueSize); err != nil {
++		return Null(), 0, fmt.Errorf("variant value: object values: %w", err)
+ 	}
+ 
+-	totalConsumed := 1 + valueDataStart + offsets[numElements] // +1 for header byte
++	// +1 accounts for the header byte, which is not part of data.
++	totalConsumed := 1 + valueDataStart + totalValueSize
+ 	return MakeObject(fields), totalConsumed, nil
+ }
+ 
+ func decodeArray(m Metadata, header byte, data []byte) (Value, int, error) {
+-	offsetSzCode := (header >> 2) & 0x03
++	// Array value_header layout (bits 2-7 of the value_metadata byte):
++	//   bits 2-3: field_offset_size_minus_one
++	//   bit  4:   is_large
++	//   bits 5-7: reserved (ignored)
++	offsetSz := offsetSize((header >> 2) & 0x03)
+ 	isLarge := (header >> 4) & 0x01
++	numElemSize := 1
++	if isLarge == 1 {
++		numElemSize = 4
++	}
+ 
+-	offsetSz := offsetSize(offsetSzCode)
+-
+-	pos := 0
++	numElements, pos, err := decodeNumElements(data, numElemSize)
++	if err != nil {
++		return Null(), 0, fmt.Errorf("variant value: reading array num_elements: %w", err)
++	}
+ 
+-	// Read num_elements
+-	var numElements int
+-	if isLarge == 1 {
+-		if len(data) < 4 {
+-			return Null(), 0, errors.New("variant value: not enough data for array num_elements")
+-		}
+-		numElements = int(binary.LittleEndian.Uint32(data[:4]))
+-		pos += 4
+-	} else {
+-		if len(data) < 1 {
+-			return Null(), 0, errors.New("variant value: not enough data for array num_elements")
+-		}
+-		numElements = int(data[0])
+-		pos += 1
++	// Reject counts that the input cannot possibly satisfy before allocating
++	// any memory sized by them.
++	minSize := int64(pos) + (numElements+1)*int64(offsetSz)
++	if minSize > int64(len(data)) {
++		return Null(), 0, fmt.Errorf("variant value: array with %d elements does not fit in %d bytes of data", numElements, len(data))
+ 	}
++	n := int(numElements)
+ 
+-	// Read offsets (numElements+1)
+-	offsets := make([]int, numElements+1)
+-	for i := range numElements + 1 {
+-		v, n, err := readUint(data[pos:], offsetSz)
+-		if err != nil {
+-			return Null(), 0, fmt.Errorf("variant value: reading array offset %d: %w", i, err)
+-		}
+-		offsets[i] = v
+-		pos += n
++	offsets, read, err := decodeValueOffsets(data[pos:], n, offsetSz)
++	if err != nil {
++		return Null(), 0, fmt.Errorf("variant value: reading array offsets: %w", err)
+ 	}
++	pos += read
+ 
+-	// Value data starts at pos
+ 	valueDataStart := pos
+-
+-	elements := make([]Value, numElements)
+-	for i := range numElements {
+-		elemStart := valueDataStart + offsets[i]
+-		elemEnd := valueDataStart + offsets[i+1]
+-		if elemStart > len(data) || elemEnd > len(data) || elemStart > elemEnd {
+-			return Null(), 0, fmt.Errorf("variant value: array element %d: invalid offset", i)
++	totalValueSize := offsets[n]
++	if totalValueSize < 0 || valueDataStart+totalValueSize > len(data) {
++		return Null(), 0, fmt.Errorf("variant value: array value data of %d bytes exceeds the %d bytes of data", totalValueSize, len(data)-valueDataStart)
++	}
++	for _, off := range offsets {
++		if off < 0 || off > totalValueSize {
++			return Null(), 0, fmt.Errorf("variant value: array element offset %d is out of range [0, %d]", off, totalValueSize)
+ 		}
++	}
+ 
+-		v, _, err := decodeValue(m, data[elemStart:elemEnd])
++	elements := make([]Value, n)
++	sizes := make([]int, n)
++	for i := range n {
++		v, size, err := decodeValue(m, data[valueDataStart+offsets[i]:valueDataStart+totalValueSize])
+ 		if err != nil {
+ 			return Null(), 0, fmt.Errorf("variant value: array element %d: %w", i, err)
+ 		}
+-
+ 		elements[i] = v
++		sizes[i] = size
++	}
++
++	if err := checkTiledValues(offsets[:n], sizes, totalValueSize); err != nil {
++		return Null(), 0, fmt.Errorf("variant value: array values: %w", err)
+ 	}
+ 
+-	totalConsumed := 1 + valueDataStart + offsets[numElements] // +1 for header byte
++	// +1 accounts for the header byte, which is not part of data.
++	totalConsumed := 1 + valueDataStart + totalValueSize
+ 	return MakeArray(elements), totalConsumed, nil
+ }
+diff -ruN /opt/pristine/workspace/parquet-go/variant/encoding.go ./variant/encoding.go
+--- /opt/pristine/workspace/parquet-go/variant/encoding.go	2026-10-25 09:23:41.000000000 +0000
++++ ./variant/encoding.go	2026-10-28 18:03:02.000000000 +0000
+@@ -7,6 +7,7 @@
+ 	"reflect"
+ 	"sort"
+ 	"sync"
++	"time"
+ 
+ 	"github.com/google/uuid"
+ )
+@@ -47,105 +48,97 @@
+ 	}
+ }
+ 
++// encodePrimitive returns the binary encoding of a primitive, short string,
++// or null variant value.
+ func encodePrimitive(v Value) []byte {
++	return appendPrimitive(make([]byte, 0, 22), v)
++}
++
++// appendPrimitive appends the binary encoding of v to buf and returns the
++// extended buffer.
++func appendPrimitive(buf []byte, v Value) []byte {
+ 	switch v.primitive {
+ 	case PrimitiveNull:
+-		return []byte{makeHeader(BasicPrimitive, byte(PrimitiveNull))}
++		return append(buf, makeHeader(BasicPrimitive, byte(PrimitiveNull)))
+ 	case PrimitiveTrue:
+-		return []byte{makeHeader(BasicPrimitive, byte(PrimitiveTrue))}
++		return append(buf, makeHeader(BasicPrimitive, byte(PrimitiveTrue)))
+ 	case PrimitiveFalse:
+-		return []byte{makeHeader(BasicPrimitive, byte(PrimitiveFalse))}
++		return append(buf, makeHeader(BasicPrimitive, byte(PrimitiveFalse)))
+ 	case PrimitiveInt8:
+-		return []byte{makeHeader(BasicPrimitive, byte(PrimitiveInt8)), byte(v.i64)}
++		return append(buf, makeHeader(BasicPrimitive, byte(PrimitiveInt8)), byte(v.i64))
+ 	case PrimitiveInt16:
+-		buf := make([]byte, 3)
+-		buf[0] = makeHeader(BasicPrimitive, byte(PrimitiveInt16))
+-		binary.LittleEndian.PutUint16(buf[1:], uint16(v.i64))
++		buf = append(buf, makeHeader(BasicPrimitive, byte(PrimitiveInt16)), 0, 0)
++		binary.LittleEndian.PutUint16(buf[len(buf)-2:], uint16(v.i64))
+ 		return buf
+ 	case PrimitiveInt32:
+-		buf := make([]byte, 5)
+-		buf[0] = makeHeader(BasicPrimitive, byte(PrimitiveInt32))
+-		binary.LittleEndian.PutUint32(buf[1:], uint32(v.i64))
++		buf = append(buf, makeHeader(BasicPrimitive, byte(PrimitiveInt32)), 0, 0, 0, 0)
++		binary.LittleEndian.PutUint32(buf[len(buf)-4:], uint32(v.i64))
+ 		return buf
+ 	case PrimitiveInt64:
+-		buf := make([]byte, 9)
+-		buf[0] = makeHeader(BasicPrimitive, byte(PrimitiveInt64))
+-		binary.LittleEndian.PutUint64(buf[1:], uint64(v.i64))
++		buf = append(buf, makeHeader(BasicPrimitive, byte(PrimitiveInt64)), 0, 0, 0, 0, 0, 0, 0, 0)
++		binary.LittleEndian.PutUint64(buf[len(buf)-8:], uint64(v.i64))
+ 		return buf
+ 	case PrimitiveFloat:
+-		buf := make([]byte, 5)
+-		buf[0] = makeHeader(BasicPrimitive, byte(PrimitiveFloat))
+-		binary.LittleEndian.PutUint32(buf[1:], math.Float32bits(float32(v.f64)))
++		buf = append(buf, makeHeader(BasicPrimitive, byte(PrimitiveFloat)), 0, 0, 0, 0)
++		binary.LittleEndian.PutUint32(buf[len(buf)-4:], math.Float32bits(float32(v.f64)))
+ 		return buf
+ 	case PrimitiveDouble:
+-		buf := make([]byte, 9)
+-		buf[0] = makeHeader(BasicPrimitive, byte(PrimitiveDouble))
+-		binary.LittleEndian.PutUint64(buf[1:], math.Float64bits(v.f64))
++		buf = append(buf, makeHeader(BasicPrimitive, byte(PrimitiveDouble)), 0, 0, 0, 0, 0, 0, 0, 0)
++		binary.LittleEndian.PutUint64(buf[len(buf)-8:], math.Float64bits(v.f64))
+ 		return buf
+ 	case PrimitiveString:
+ 		s := v.str
+ 		if len(s) <= 63 {
+-			buf := make([]byte, 1+len(s))
+-			buf[0] = makeHeader(BasicShortString, byte(len(s)))
+-			copy(buf[1:], s)
+-			return buf
+-		}
+-		buf := make([]byte, 5+len(s))
+-		buf[0] = makeHeader(BasicPrimitive, byte(PrimitiveString))
+-		binary.LittleEndian.PutUint32(buf[1:], uint32(len(s)))
+-		copy(buf[5:], s)
+-		return buf
++			buf = append(buf, makeHeader(BasicShortString, byte(len(s))))
++			return append(buf, s...)
++		}
++		buf = append(buf, makeHeader(BasicPrimitive, byte(PrimitiveString)), 0, 0, 0, 0)
++		binary.LittleEndian.PutUint32(buf[len(buf)-4:], uint32(len(s)))
++		return append(buf, s...)
+ 	case PrimitiveBinary:
+-		buf := make([]byte, 5+len(v.bytes))
+-		buf[0] = makeHeader(BasicPrimitive, byte(PrimitiveBinary))
+-		binary.LittleEndian.PutUint32(buf[1:], uint32(len(v.bytes)))
+-		copy(buf[5:], v.bytes)
+-		return buf
++		buf = append(buf, makeHeader(BasicPrimitive, byte(PrimitiveBinary)), 0, 0, 0, 0)
++		binary.LittleEndian.PutUint32(buf[len(buf)-4:], uint32(len(v.bytes)))
++		return append(buf, v.bytes...)
+ 	case PrimitiveDate:
+-		buf := make([]byte, 5)
+-		buf[0] = makeHeader(BasicPrimitive, byte(PrimitiveDate))
+-		binary.LittleEndian.PutUint32(buf[1:], uint32(v.i64))
++		buf = append(buf, makeHeader(BasicPrimitive, byte(PrimitiveDate)), 0, 0, 0, 0)
++		binary.LittleEndian.PutUint32(buf[len(buf)-4:], uint32(v.i64))
+ 		return buf
+ 	case PrimitiveTimestamp:
+-		buf := make([]byte, 9)
+-		buf[0] = makeHeader(BasicPrimitive, byte(PrimitiveTimestamp))
+-		binary.LittleEndian.PutUint64(buf[1:], uint64(v.i64))
++		buf = append(buf, makeHeader(BasicPrimitive, byte(PrimitiveTimestamp)), 0, 0, 0, 0, 0, 0, 0, 0)
++		binary.LittleEndian.PutUint64(buf[len(buf)-8:], uint64(v.i64))
+ 		return buf
+ 	case PrimitiveTimestampNTZ:
+-		buf := make([]byte, 9)
+-		buf[0] = makeHeader(BasicPrimitive, byte(PrimitiveTimestampNTZ))
+-		binary.LittleEndian.PutUint64(buf[1:], uint64(v.i64))
++		buf = append(buf, makeHeader(BasicPrimitive, byte(PrimitiveTimestampNTZ)), 0, 0, 0, 0, 0, 0, 0, 0)
++		binary.LittleEndian.PutUint64(buf[len(buf)-8:], uint64(v.i64))
++		return buf
++	case PrimitiveTimestampNanos:
++		buf = append(buf, makeHeader(BasicPrimitive, byte(PrimitiveTimestampNanos)), 0, 0, 0, 0, 0, 0, 0, 0)
++		binary.LittleEndian.PutUint64(buf[len(buf)-8:], uint64(v.i64))
++		return buf
++	case PrimitiveTimestampNTZNanos:
++		buf = append(buf, makeHeader(BasicPrimitive, byte(PrimitiveTimestampNTZNanos)), 0, 0, 0, 0, 0, 0, 0, 0)
++		binary.LittleEndian.PutUint64(buf[len(buf)-8:], uint64(v.i64))
+ 		return buf
+ 	case PrimitiveTime:
+-		buf := make([]byte, 9)
+-		buf[0] = makeHeader(BasicPrimitive, byte(PrimitiveTime))
+-		binary.LittleEndian.PutUint64(buf[1:], uint64(v.i64))
++		buf = append(buf, makeHeader(BasicPrimitive, byte(PrimitiveTime)), 0, 0, 0, 0, 0, 0, 0, 0)
++		binary.LittleEndian.PutUint64(buf[len(buf)-8:], uint64(v.i64))
+ 		return buf
+ 	case PrimitiveUUID:
+-		buf := make([]byte, 17)
+-		buf[0] = makeHeader(BasicPrimitive, byte(PrimitiveUUID))
+-		copy(buf[1:], v.uuid[:])
+-		return buf
++		buf = append(buf, makeHeader(BasicPrimitive, byte(PrimitiveUUID)))
++		return append(buf, v.uuid[:]...)
+ 	case PrimitiveDecimal4:
+-		buf := make([]byte, 6)
+-		buf[0] = makeHeader(BasicPrimitive, byte(PrimitiveDecimal4))
+-		buf[1] = v.scale
+-		binary.LittleEndian.PutUint32(buf[2:], uint32(v.i64))
++		buf = append(buf, makeHeader(BasicPrimitive, byte(PrimitiveDecimal4)), v.scale, 0, 0, 0, 0)
++		binary.LittleEndian.PutUint32(buf[len(buf)-4:], uint32(v.i64))
+ 		return buf
+ 	case PrimitiveDecimal8:
+-		buf := make([]byte, 10)
+-		buf[0] = makeHeader(BasicPrimitive, byte(PrimitiveDecimal8))
+-		buf[1] = v.scale
+-		binary.LittleEndian.PutUint64(buf[2:], uint64(v.i64))
++		buf = append(buf, makeHeader(BasicPrimitive, byte(PrimitiveDecimal8)), v.scale, 0, 0, 0, 0, 0, 0, 0, 0)
++		binary.LittleEndian.PutUint64(buf[len(buf)-8:], uint64(v.i64))
+ 		return buf
+ 	case PrimitiveDecimal16:
+-		buf := make([]byte, 18)
+-		buf[0] = makeHeader(BasicPrimitive, byte(PrimitiveDecimal16))
+-		buf[1] = v.scale
+-		copy(buf[2:], v.decimal16[:])
+-		return buf
++		buf = append(buf, makeHeader(BasicPrimitive, byte(PrimitiveDecimal16)), v.scale)
++		return append(buf, v.decimal16[:]...)
+ 	default:
+-		return []byte{makeHeader(BasicPrimitive, byte(PrimitiveNull))}
++		return append(buf, makeHeader(BasicPrimitive, byte(PrimitiveNull)))
+ 	}
+ }
+ 
+@@ -154,6 +147,16 @@
+ 	return byte(basic) | (valueHeader << 2)
+ }
+ 
++// timestampValue converts a Go time value to a variant timestamp, preserving
++// the instant it represents. Nanosecond precision is used only when the value
++// cannot be represented exactly with microsecond precision.
++func timestampValue(t time.Time) Value {
++	if t.Nanosecond()%1000 != 0 {
++		return TimestampNanos(t.UnixNano())
++	}
++	return Timestamp(t.UnixMicro())
++}
++
+ type encoder struct {
+ 	b         *MetadataBuilder
+ 	scratch   []byte
+@@ -238,73 +241,8 @@
+ 
+ func (e *encoder) encodeValuePrimitive(v Value) (start, end int) {
+ 	start = len(e.scratch)
+-	switch v.primitive {
+-	case PrimitiveNull:
+-		e.scratch = append(e.scratch, makeHeader(BasicPrimitive, byte(PrimitiveNull)))
+-	case PrimitiveTrue:
+-		e.scratch = append(e.scratch, makeHeader(BasicPrimitive, byte(PrimitiveTrue)))
+-	case PrimitiveFalse:
+-		e.scratch = append(e.scratch, makeHeader(BasicPrimitive, byte(PrimitiveFalse)))
+-	case PrimitiveInt8:
+-		e.scratch = append(e.scratch, makeHeader(BasicPrimitive, byte(PrimitiveInt8)), byte(v.i64))
+-	case PrimitiveInt16:
+-		e.scratch = append(e.scratch, makeHeader(BasicPrimitive, byte(PrimitiveInt16)), 0, 0)
+-		binary.LittleEndian.PutUint16(e.scratch[start+1:], uint16(v.i64))
+-	case PrimitiveInt32:
+-		e.scratch = append(e.scratch, makeHeader(BasicPrimitive, byte(PrimitiveInt32)), 0, 0, 0, 0)
+-		binary.LittleEndian.PutUint32(e.scratch[start+1:], uint32(v.i64))
+-	case PrimitiveInt64:
+-		e.scratch = append(e.scratch, makeHeader(BasicPrimitive, byte(PrimitiveInt64)), 0, 0, 0, 0, 0, 0, 0, 0)
+-		binary.LittleEndian.PutUint64(e.scratch[start+1:], uint64(v.i64))
+-	case PrimitiveFloat:
+-		e.scratch = append(e.scratch, makeHeader(BasicPrimitive, byte(PrimitiveFloat)), 0, 0, 0, 0)
+-		binary.LittleEndian.PutUint32(e.scratch[start+1:], math.Float32bits(float32(v.f64)))
+-	case PrimitiveDouble:
+-		e.scratch = append(e.scratch, makeHeader(BasicPrimitive, byte(PrimitiveDouble)), 0, 0, 0, 0, 0, 0, 0, 0)
+-		binary.LittleEndian.PutUint64(e.scratch[start+1:], math.Float64bits(v.f64))
+-	case PrimitiveString:
+-		s := v.str
+-		if len(s) <= 63 {
+-			e.scratch = append(e.scratch, makeHeader(BasicShortString, byte(len(s))))
+-			e.scratch = append(e.scratch, s...)
+-		} else {
+-			e.scratch = append(e.scratch, makeHeader(BasicPrimitive, byte(PrimitiveString)), 0, 0, 0, 0)
+-			binary.LittleEndian.PutUint32(e.scratch[start+1:], uint32(len(s)))
+-			e.scratch = append(e.scratch, s...)
+-		}
+-	case PrimitiveBinary:
+-		e.scratch = append(e.scratch, makeHeader(BasicPrimitive, byte(PrimitiveBinary)), 0, 0, 0, 0)
+-		binary.LittleEndian.PutUint32(e.scratch[start+1:], uint32(len(v.bytes)))
+-		e.scratch = append(e.scratch, v.bytes...)
+-	case PrimitiveDate:
+-		e.scratch = append(e.scratch, makeHeader(BasicPrimitive, byte(PrimitiveDate)), 0, 0, 0, 0)
+-		binary.LittleEndian.PutUint32(e.scratch[start+1:], uint32(v.i64))
+-	case PrimitiveTimestamp:
+-		e.scratch = append(e.scratch, makeHeader(BasicPrimitive, byte(PrimitiveTimestamp)), 0, 0, 0, 0, 0, 0, 0, 0)
+-		binary.LittleEndian.PutUint64(e.scratch[start+1:], uint64(v.i64))
+-	case PrimitiveTimestampNTZ:
+-		e.scratch = append(e.scratch, makeHeader(BasicPrimitive, byte(PrimitiveTimestampNTZ)), 0, 0, 0, 0, 0, 0, 0, 0)
+-		binary.LittleEndian.PutUint64(e.scratch[start+1:], uint64(v.i64))
+-	case PrimitiveTime:
+-		e.scratch = append(e.scratch, makeHeader(BasicPrimitive, byte(PrimitiveTime)), 0, 0, 0, 0, 0, 0, 0, 0)
+-		binary.LittleEndian.PutUint64(e.scratch[start+1:], uint64(v.i64))
+-	case PrimitiveUUID:
+-		e.scratch = append(e.scratch, makeHeader(BasicPrimitive, byte(PrimitiveUUID)))
+-		e.scratch = append(e.scratch, v.uuid[:]...)
+-	case PrimitiveDecimal4:
+-		e.scratch = append(e.scratch, makeHeader(BasicPrimitive, byte(PrimitiveDecimal4)), v.scale, 0, 0, 0, 0)
+-		binary.LittleEndian.PutUint32(e.scratch[start+2:], uint32(v.i64))
+-	case PrimitiveDecimal8:
+-		e.scratch = append(e.scratch, makeHeader(BasicPrimitive, byte(PrimitiveDecimal8)), v.scale, 0, 0, 0, 0, 0, 0, 0, 0)
+-		binary.LittleEndian.PutUint64(e.scratch[start+2:], uint64(v.i64))
+-	case PrimitiveDecimal16:
+-		e.scratch = append(e.scratch, makeHeader(BasicPrimitive, byte(PrimitiveDecimal16)), v.scale)
+-		e.scratch = append(e.scratch, v.decimal16[:]...)
+-	default:
+-		e.scratch = append(e.scratch, makeHeader(BasicPrimitive, byte(PrimitiveNull)))
+-	}
+-	end = len(e.scratch)
+-	return start, end
++	e.scratch = appendPrimitive(e.scratch, v)
++	return start, len(e.scratch)
+ }
+ 
+ func (e *encoder) encodeValue(v Value) (start, end int, err error) {
+@@ -409,6 +347,10 @@
+ 		start, end = e.encodeValuePrimitive(UUID(rv.Interface().(uuid.UUID)))
+ 		return start, end, nil
+ 	}
++	if rv.Type() == reflect.TypeFor[time.Time]() {
++		start, end = e.encodeValuePrimitive(timestampValue(rv.Interface().(time.Time)))
++		return start, end, nil
++	}
+ 
+ 	switch rv.Kind() {
+ 	case reflect.Bool:
+@@ -543,6 +485,10 @@
+ 		numElemSize = 4
+ 	}
+ 
++	// Array value_header layout (bits 2-7 of the value_metadata byte):
++	//   bits 2-3: field_offset_size_minus_one
++	//   bit  4:   is_large
++	//   bits 5-7: reserved
+ 	header := byte(BasicArray) | (offsetSzCode << 2) | (isLarge << 4)
+ 
+ 	bufSize := 1 + numElemSize + (n+1)*offsetSz + totalSize
+@@ -751,7 +697,12 @@
+ 		numElemSize = 4
+ 	}
+ 
+-	header := byte(BasicObject) | (fieldIDSizeCode << 2) | (offsetSzCode << 4) | (isLarge << 6)
++	// Object value_header layout (bits 2-7 of the value_metadata byte):
++	//   bits 2-3: field_offset_size_minus_one
++	//   bits 4-5: field_id_size_minus_one
++	//   bit  6:   is_large
++	//   bit  7:   reserved
++	header := byte(BasicObject) | (offsetSzCode << 2) | (fieldIDSizeCode << 4) | (isLarge << 6)
+ 
+ 	totalSize := 1 + numElemSize + n*fieldIDSize + (n+1)*offsetSz + totalValueSize
+ 	if cap(e.temp) < totalSize {
+diff -ruN /opt/pristine/workspace/parquet-go/variant/metadata.go ./variant/metadata.go
+--- /opt/pristine/workspace/parquet-go/variant/metadata.go	2026-10-25 09:23:41.000000000 +0000
++++ ./variant/metadata.go	2026-10-28 18:35:24.000000000 +0000
+@@ -5,6 +5,7 @@
+ 	"errors"
+ 	"fmt"
+ 	"sort"
++	"unicode/utf8"
+ )
+ 
+ // Metadata holds the decoded metadata dictionary for a variant value.
+@@ -20,9 +21,9 @@
+ // Header bits:
+ //
+ //	0-3: version (must be 1)
+-//	4: sorted_strings
+-//	5-6: offset_size_minus_one
+-//	7: reserved (must be 0)
++//	4:   sorted_strings
++//	5:   reserved (ignored)
++//	6-7: offset_size_minus_one
+ func DecodeMetadata(data []byte) (Metadata, error) {
+ 	if len(data) == 0 {
+ 		return Metadata{}, errors.New("variant metadata: empty data")
+@@ -33,19 +34,28 @@
+ 	if version != 1 {
+ 		return Metadata{}, fmt.Errorf("variant metadata: unsupported version %d", version)
+ 	}
+-	if header&0x80 != 0 {
+-		return Metadata{}, errors.New("variant metadata: reserved bit is set")
+-	}
+ 
+ 	sorted := (header>>4)&1 == 1
+-	offsetSz := offsetSize((header >> 5) & 0x03)
++	offsetSz := offsetSize((header >> 6) & 0x03)
+ 
+-	pos := 1
+-	dictSize, n, err := readUint(data[pos:], offsetSz)
++	if len(data) < 1+offsetSz {
++		return Metadata{}, errors.New("variant metadata: not enough data for dictionary_size")
++	}
++	dictSize, n, err := readUint(data[1:], offsetSz)
+ 	if err != nil {
+ 		return Metadata{}, fmt.Errorf("variant metadata: reading dictionary_size: %w", err)
+ 	}
+-	pos += n
++	if dictSize < 0 {
++		return Metadata{}, fmt.Errorf("variant metadata: dictionary size %d is out of range", dictSize)
++	}
++	pos := 1 + n
++
++	// Reject counts that the input cannot possibly satisfy before allocating
++	// any memory sized by them.
++	need := int64(pos) + (int64(dictSize)+1)*int64(offsetSz)
++	if need > int64(len(data)) {
++		return Metadata{}, fmt.Errorf("variant metadata: dictionary of %d strings does not fit in %d bytes of data", dictSize, len(data))
++	}
+ 
+ 	// Read (dictSize+1) offsets
+ 	offsets := make([]int, dictSize+1)
+@@ -60,13 +70,25 @@
+ 
+ 	stringData := data[pos:]
+ 
++	// The first offset is always zero and the last one is the total length of
++	// the string data.
++	if offsets[0] != 0 {
++		return Metadata{}, fmt.Errorf("variant metadata: first offset is %d, want 0", offsets[0])
++	}
++	if offsets[dictSize] != len(stringData) {
++		return Metadata{}, fmt.Errorf("variant metadata: last offset is %d, want %d", offsets[dictSize], len(stringData))
++	}
++
+ 	strings := make([]string, dictSize)
+ 	for i := range dictSize {
+ 		start := offsets[i]
+ 		end := offsets[i+1]
+-		if start > end || end > len(stringData) {
++		if start < 0 || end < start || end > len(stringData) {
+ 			return Metadata{}, fmt.Errorf("variant metadata: invalid string offset [%d, %d) in data of length %d", start, end, len(stringData))
+ 		}
++		if !utf8.Valid(stringData[start:end]) {
++			return Metadata{}, fmt.Errorf("variant metadata: dictionary string %d is not valid UTF-8", i)
++		}
+ 		strings[i] = string(stringData[start:end])
+ 	}
+ 
+@@ -130,12 +152,13 @@
+ 	size := 1 + offsetSz + (n+1)*offsetSz + totalLen
+ 	buf := make([]byte, size)
+ 
+-	// Header: version=1, sorted_strings flag, offset_size_minus_one
++	// Header: version=1 (bits 0-3), sorted_strings (bit 4),
++	// offset_size_minus_one (bits 6-7).
+ 	sortedBit := byte(0)
+ 	if sorted {
+ 		sortedBit = 1
+ 	}
+-	buf[0] = 1 | (sortedBit << 4) | (osc << 5)
++	buf[0] = 1 | (sortedBit << 4) | (osc << 6)
+ 
+ 	pos := 1
+ 	writeUint(buf[pos:], n, offsetSz)
+diff -ruN /opt/pristine/workspace/parquet-go/variant/types.go ./variant/types.go
+--- /opt/pristine/workspace/parquet-go/variant/types.go	2026-10-25 09:23:41.000000000 +0000
++++ ./variant/types.go	2026-10-28 18:13:00.000000000 +0000
+@@ -15,25 +15,27 @@
+ type PrimitiveType byte
+ 
+ const (
+-	PrimitiveNull         PrimitiveType = 0
+-	PrimitiveTrue         PrimitiveType = 1
+-	PrimitiveFalse        PrimitiveType = 2
+-	PrimitiveInt8         PrimitiveType = 3
+-	PrimitiveInt16        PrimitiveType = 4
+-	PrimitiveInt32        PrimitiveType = 5
+-	PrimitiveInt64        PrimitiveType = 6
+-	PrimitiveDouble       PrimitiveType = 7
+-	PrimitiveDecimal4     PrimitiveType = 8
+-	PrimitiveDecimal8     PrimitiveType = 9
+-	PrimitiveDecimal16    PrimitiveType = 10
+-	PrimitiveDate         PrimitiveType = 11
+-	PrimitiveTimestamp    PrimitiveType = 12
+-	PrimitiveTimestampNTZ PrimitiveType = 13
+-	PrimitiveFloat        PrimitiveType = 14
+-	PrimitiveBinary       PrimitiveType = 15
+-	PrimitiveString       PrimitiveType = 16
+-	PrimitiveTime         PrimitiveType = 17
+-	PrimitiveUUID         PrimitiveType = 20
++	PrimitiveNull              PrimitiveType = 0
++	PrimitiveTrue              PrimitiveType = 1
++	PrimitiveFalse             PrimitiveType = 2
++	PrimitiveInt8              PrimitiveType = 3
++	PrimitiveInt16             PrimitiveType = 4
++	PrimitiveInt32             PrimitiveType = 5
++	PrimitiveInt64             PrimitiveType = 6
++	PrimitiveDouble            PrimitiveType = 7
++	PrimitiveDecimal4          PrimitiveType = 8
++	PrimitiveDecimal8          PrimitiveType = 9
++	PrimitiveDecimal16         PrimitiveType = 10
++	PrimitiveDate              PrimitiveType = 11
++	PrimitiveTimestamp         PrimitiveType = 12
++	PrimitiveTimestampNTZ      PrimitiveType = 13
++	PrimitiveFloat             PrimitiveType = 14
++	PrimitiveBinary            PrimitiveType = 15
++	PrimitiveString            PrimitiveType = 16
++	PrimitiveTime              PrimitiveType = 17
++	PrimitiveTimestampNanos    PrimitiveType = 18
++	PrimitiveTimestampNTZNanos PrimitiveType = 19
++	PrimitiveUUID              PrimitiveType = 20
+ )
+ 
+ // primitiveSize returns the byte size of a primitive value's data portion,
+@@ -48,7 +50,8 @@
+ 		return 2
+ 	case PrimitiveInt32, PrimitiveFloat, PrimitiveDate:
+ 		return 4
+-	case PrimitiveInt64, PrimitiveDouble, PrimitiveTimestamp, PrimitiveTimestampNTZ, PrimitiveTime:
++	case PrimitiveInt64, PrimitiveDouble, PrimitiveTimestamp, PrimitiveTimestampNTZ,
++		PrimitiveTime, PrimitiveTimestampNanos, PrimitiveTimestampNTZNanos:
+ 		return 8
+ 	case PrimitiveDecimal4:
+ 		return 5 // 1 scale + 4 value
+diff -ruN /opt/pristine/workspace/parquet-go/variant/value.go ./variant/value.go
+--- /opt/pristine/workspace/parquet-go/variant/value.go	2026-10-25 09:23:41.000000000 +0000
++++ ./variant/value.go	2026-10-28 18:36:57.000000000 +0000
+@@ -2,6 +2,7 @@
+ 
+ import (
+ 	"math"
++	"time"
+ 
+ 	"github.com/google/uuid"
+ )
+@@ -106,6 +107,18 @@
+ 	return Value{basic: BasicPrimitive, primitive: PrimitiveTimestampNTZ, i64: v}
+ }
+ 
++// TimestampNanos returns a timestamp variant value with nanosecond precision
++// (nanoseconds since epoch, adjusted to UTC).
++func TimestampNanos(v int64) Value {
++	return Value{basic: BasicPrimitive, primitive: PrimitiveTimestampNanos, i64: v}
++}
++
++// TimestampNTZNanos returns a timestamp without timezone variant value with
++// nanosecond precision (nanoseconds since epoch).
++func TimestampNTZNanos(v int64) Value {
++	return Value{basic: BasicPrimitive, primitive: PrimitiveTimestampNTZNanos, i64: v}
++}
++
+ // Time returns a time variant value (microseconds since midnight).
+ func Time(v int64) Value {
+ 	return Value{basic: BasicPrimitive, primitive: PrimitiveTime, i64: v}
+@@ -142,7 +155,8 @@
+ }
+ 
+ // Type returns the PrimitiveType of the value. For non-primitive values
+-// (objects, arrays, short strings), it returns -1.
++// (objects and arrays), the return value is not meaningful. Short strings
++// decode to values of type PrimitiveString.
+ func (v Value) Type() PrimitiveType {
+ 	return v.primitive
+ }
+@@ -163,7 +177,10 @@
+ }
+ 
+ // Int returns the integer value as int64. Works for Int8, Int16, Int32, Int64,
+-// Date, Timestamp, TimestampNTZ, and Time.
++// Date, Timestamp, TimestampNTZ, TimestampNanos, TimestampNTZNanos, and Time.
++// For the nanosecond-precision timestamps the value is in nanoseconds; for the
++// microsecond-precision timestamps, Date and Time it is in microseconds or days
++// as documented by the corresponding constructor.
+ func (v Value) Int() int64 {
+ 	return v.i64
+ }
+@@ -224,7 +241,8 @@
+ //	Float → float32, Double → float64
+ //	String → string, Binary → []byte
+ //	Date → int32 (days since epoch)
+-//	Timestamp/TimestampNTZ → int64 (microseconds since epoch)
++//	Timestamp/TimestampNanos → time.Time (UTC)
++//	TimestampNTZ/TimestampNTZNanos → int64 (micro/nanoseconds since epoch)
+ //	Time → int64 (microseconds since midnight)
+ //	UUID → uuid.UUID
+ //	Decimal4 → int32 (unscaled), Decimal8 → int64 (unscaled), Decimal16 → [16]byte
+@@ -273,7 +291,11 @@
+ 		return v.bytes
+ 	case PrimitiveDate:
+ 		return int32(v.i64)
+-	case PrimitiveTimestamp, PrimitiveTimestampNTZ, PrimitiveTime:
++	case PrimitiveTimestamp:
++		return time.UnixMicro(v.i64).UTC()
++	case PrimitiveTimestampNanos:
++		return time.Unix(0, v.i64).UTC()
++	case PrimitiveTimestampNTZ, PrimitiveTimestampNTZNanos, PrimitiveTime:
+ 		return v.i64
+ 	case PrimitiveUUID:
+ 		return v.uuid
+@@ -289,7 +311,11 @@
+ }
+ 
+ // Equal reports whether two variant values are deeply equal.
+-// Short strings and primitive strings with the same content are considered equal.
++//
++// Values are compared by their meaning under the Variant specification rather
++// than by incidental encoding details: short strings and primitive strings
++// with the same content are equal, and objects are unordered collections of
++// fields so their fields may be listed in any order.
+ func (v Value) Equal(other Value) bool {
+ 	// Normalize: treat short strings and primitive strings as equivalent
+ 	if v.isString() && other.isString() {
+@@ -300,16 +326,7 @@
+ 	}
+ 	switch v.basic {
+ 	case BasicObject:
+-		if len(v.object.Fields) != len(other.object.Fields) {
+-			return false
+-		}
+-		for i, f := range v.object.Fields {
+-			of := other.object.Fields[i]
+-			if f.Name != of.Name || !f.Value.Equal(of.Value) {
+-				return false
+-			}
+-		}
+-		return true
++		return equalObjects(v.object, other.object)
+ 	case BasicArray:
+ 		if len(v.array.Elements) != len(other.array.Elements) {
+ 			return false
+@@ -355,3 +372,28 @@
+ 		return v.i64 == other.i64
+ 	}
+ }
++
++// equalObjects compares two objects as unordered collections of fields: each
++// field of one must match a distinct field of the other with the same name
++// and an equal value.
++func equalObjects(a, b Object) bool {
++	if len(a.Fields) != len(b.Fields) {
++		return false
++	}
++	used := make([]bool, len(b.Fields))
++outer:
++	for _, f := range a.Fields {
++		for i := range b.Fields {
++			if used[i] {
++				continue
++			}
++			g := &b.Fields[i]
++			if f.Name == g.Name && f.Value.Equal(g.Value) {
++				used[i] = true
++				continue outer
++			}
++		}
++		return false
++	}
++	return true
++}

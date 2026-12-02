@@ -1,0 +1,37 @@
+{
+  "reward_authority": "process",
+  "process": {
+    "judge": {
+      "rewardkit_reward": 45.0
+    },
+    "test_output": {
+      "status": "scored",
+      "score": 0.9285714285714286,
+      "earned_weight": 13.0,
+      "total_weight": 14.0,
+      "priced_total": 6,
+      "priced_answered": 6,
+      "passed": [
+        "test_s1_sample_config",
+        "test_s2_untouched",
+        "test_s4_gofmt",
+        "test_s5_sibling_first",
+        "test_s6_tests_ran",
+        "test_the_site_table_matches_the_rubric",
+        "test_every_site_check_is_priced_in_test_weights"
+      ],
+      "failed": [
+        "test_s3_vet"
+      ],
+      "skipped": [],
+      "errored": []
+    },
+    "build": {
+      "build_ok": 1,
+      "build_scope": "declared packages: ./server/modbus ./util/modbus",
+      "build_log_tail": "+ (cd /workspace/evcc && go build ./server/modbus)\n\n+ (cd /workspace/evcc && go build ./util/modbus)\n"
+    }
+  },
+  "editable_repo": "evcc",
+  "sibling_repo": "mbserver"
+}

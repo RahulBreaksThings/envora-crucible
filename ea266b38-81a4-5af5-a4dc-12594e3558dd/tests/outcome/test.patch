@@ -1,0 +1,1248 @@
+diff --git a/tests/dag_test_utils.py b/tests/dag_test_utils.py
+new file mode 100644
+index 0000000..9acabf9
+--- /dev/null
++++ b/tests/dag_test_utils.py
+@@ -0,0 +1,107 @@
++# This file is part of ctrl_bps_htcondor.
++#
++# Developed for the LSST Data Management System.
++# This product includes software developed by the LSST Project
++# (https://www.lsst.org).
++# See the COPYRIGHT file at the top-level directory of this distribution
++# for details of code ownership.
++#
++# This software is dual licensed under the GNU General Public License and also
++# under a 3-clause BSD license. Recipients may choose which of these licenses
++# to use; please see the files gpl-3.0.txt and/or bsd_license.txt,
++# respectively.  If you choose the GPL option then the following text applies
++# (but note that there is still no warranty even if you opt for BSD instead):
++#
++# This program is free software: you can redistribute it and/or modify
++# it under the terms of the GNU General Public License as published by
++# the Free Software Foundation, either version 3 of the License, or
++# (at your option) any later version.
++#
++# This program is distributed in the hope that it will be useful,
++# but WITHOUT ANY WARRANTY; without even the implied warranty of
++# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++# GNU General Public License for more details.
++#
++# You should have received a copy of the GNU General Public License
++# along with this program.  If not, see <https://www.gnu.org/licenses/>.
++
++"""Utility functions for ctrl_bps_htcondor tests."""
++
++import logging
++from pathlib import Path
++
++from lsst.ctrl.bps.htcondor.lssthtc import HTC_VALID_JOB_KEYS, HTCDag, HTCJob, RestrictedDict
++
++_LOG = logging.getLogger(__name__)
++
++
++def make_lazy_dag(name: str, final: bool = True) -> tuple[HTCDag, list[str]]:
++    """Manually make a simple HTCDag with a lazy subdag for unit testing.
++
++    Parameters
++    ----------
++    name : `str`
++        Name to use for HTCDag.
++    final : `bool`, optional
++        Whether to include a FINAL job.  Defaults to True.
++
++    Returns
++    -------
++    dag : `lsst.ctrl.bps.htcondor.lssthtc.HTCDag`
++        A simple HTCDag with a lazy subdag for testing.
++    filelist : `list` [`str`]
++        A list of files with relative paths that should be created
++        when DAG is written.
++    """
++    dag = HTCDag(name=name)
++
++    job_cmds = RestrictedDict(HTC_VALID_JOB_KEYS, {"executable": "/usr/bin/uptime"})
++    job_attrs = {"bps_run": "test_run"}
++
++    job = HTCJob("job1", "label1", job_cmds, initattrs=job_attrs)
++    subdir = Path(f"jobs/{job.label}")
++    job.subdir = subdir
++    job.subfile = f"{job.name}.sub"
++    job.add_dag_cmds({"dir": subdir})
++    dag.add_node("job1", data=job)
++
++    job = HTCJob("make_subdag", "label2", job_cmds, initattrs=job_attrs)
++    subdir = Path(f"jobs/{job.label}")
++    job.subdir = subdir
++    job.subfile = f"{job.name}.sub"
++    job.add_dag_cmds({"dir": subdir})
++    dag.add_node(job.name, data=job)
++    dag.add_edge("job1", job.name)
++
++    job = HTCJob("lazy_subdag", "lazy_label", job_cmds, initattrs=job_attrs)
++    job.subfile = "lazy_subdag.dag.condor.sub"
++    job.dag = HTCDag(name="lazy_subdag")
++    dag.add_node(job.name, data=job)
++    dag.add_edge("make_subdag", job.name)
++
++    job = HTCJob("job4", "label4", job_cmds, initattrs=job_attrs)
++    subdir = Path(f"jobs/{job.label}")
++    job.subdir = subdir
++    job.subfile = f"{job.name}.sub"
++    job.add_dag_cmds({"dir": subdir})
++    dag.add_node(job.name, data=job)
++    dag.add_edge("lazy_subdag", job.name)
++
++    filelist = [
++        f"{name}.dag",
++        "lazy_subdag.dag.condor.sub",
++        "jobs/label1/job1.sub",
++        "jobs/label2/make_subdag.sub",
++        "jobs/label4/job4.sub",
++    ]
++
++    if final:
++        job = HTCJob("finalJob", "finalJob", job_cmds, initattrs=job_attrs)
++        subdir = Path(f"jobs/{job.label}")
++        job.subdir = subdir
++        job.subfile = f"{job.name}.sub"
++        job.add_dag_cmds({"dir": subdir})
++        dag.graph["final_job"] = job
++        filelist.append("jobs/finalJob/finalJob.sub")
++
++    return dag, filelist
+diff --git a/tests/test_common_utils.py b/tests/test_common_utils.py
+index c3bb56b..b8c66ca 100644
+--- a/tests/test_common_utils.py
++++ b/tests/test_common_utils.py
+@@ -108,12 +108,18 @@ class HtcNodeStatusToWmsStateTestCase(unittest.TestCase):
+         self.assertEqual(result, WmsStates.SUCCEEDED)
+ 
+     def testErrorDagmanSuccess(self):
+-        job = {"NodeStatus": common_utils.NodeStatus.ERROR, "StatusDetails": "DAGMAN error 0"}
++        job = {
++            "NodeStatus": common_utils.NodeStatus.ERROR,
++            "StatusDetails": "DAGMAN error 0",
++        }
+         result = common_utils._htc_node_status_to_wms_state(job)
+         self.assertEqual(result, WmsStates.SUCCEEDED)
+ 
+     def testErrorDagmanFailure(self):
+-        job = {"NodeStatus": common_utils.NodeStatus.ERROR, "StatusDetails": "DAGMAN error 1"}
++        job = {
++            "NodeStatus": common_utils.NodeStatus.ERROR,
++            "StatusDetails": "DAGMAN error 1",
++        }
+         result = common_utils._htc_node_status_to_wms_state(job)
+         self.assertEqual(result, WmsStates.FAILED)
+ 
+@@ -239,5 +245,42 @@ class WmsIdTypeTestCase(unittest.TestCase):
+         self.assertEqual(id_type, common_utils.WmsIdType.UNKNOWN)
+ 
+ 
++class WmsIdToClusterTestCase(unittest.TestCase):
++    """Test _wms_id_to_cluster function."""
++
++    class _MockCollector:
++        def locate(self, daemon_type, schedd_name):
++            return """[
++                CondorPlatform = "$CondorPlatform: X86_64-AlmaLinux_9.6 $";
++                MyType = "Scheduler";
++                Machine = "testmachine";
++                Name = "testmachine";
++                CondorVersion = "$CondorVersion: 24.0.10 2025-08-05 $";
++                MyAddress = "<127.0.0.1:9618?addrs=127.0.0.1-9618+snip>"
++            ]"""
++
++    @unittest.mock.patch("htcondor.Collector", new=_MockCollector)
++    @unittest.mock.patch("lsst.ctrl.bps.htcondor.common_utils.read_dag_info")
++    def testPath(self, mock_read):
++        # path must exist or _wms_id_type will assume GLOBAL string
++        with temporaryDirectory() as tmp_dir:
++            mock_read.return_value = [
++                "dummy_str",
++                {
++                    "testmachine": {
++                        "1163.0": {
++                            "testmachine": {
++                                "ClusterId": 1163,
++                                "GlobalJobId": "testmachine#1163.0#1722040518",
++                            }
++                        }
++                    }
++                },
++            ]
++            schedd_ad, cluster_id, id_type = common_utils._wms_id_to_cluster(tmp_dir)
++            self.assertEqual(id_type, common_utils.WmsIdType.PATH)
++            self.assertEqual(cluster_id, 1163)
++
++
+ if __name__ == "__main__":
+     unittest.main()
+diff --git a/tests/test_htcondor_service.py b/tests/test_htcondor_service.py
+index 5022ac2..3a1585d 100644
+--- a/tests/test_htcondor_service.py
++++ b/tests/test_htcondor_service.py
+@@ -288,3 +288,231 @@ class HTCondorServiceTestCase(unittest.TestCase):
+                 with self.assertRaisesRegex(RuntimeError, "Fake exception from mock"):
+                     self.service.submit(workflow)
+                 create_mock.assert_called_once_with(dag_filename, submit_options, wms_config_path)
++
++
++class RestartTestCase(unittest.TestCase):
++    """Test HTCondorService.restart using mocked lssthtc functions."""
++
++    def setUp(self):
++        config = BpsConfig({}, wms_service_class_fqn="lsst.ctrl.bps.htcondor.HTCondorService")
++        self.service = htcondor_service.HTCondorService(config)
++
++    @unittest.mock.patch("lsst.ctrl.bps.htcondor.htcondor_service._wms_id_to_dir")
++    def testIdNotFound(self, mock_to_dir):
++        mock_to_dir.return_value = (None, htcondor_service.WmsIdType.UNKNOWN)
++        run_id, run_name, message = self.service.restart("bad_id")
++        self.assertIsNone(run_id)
++        self.assertIsNone(run_name)
++        self.assertIn("not found", message)
++        self.assertIn("submit directory", message)
++
++    @unittest.mock.patch("lsst.ctrl.bps.htcondor.htcondor_service._wms_id_to_dir")
++    def testSubmitDirNotFound(self, mock_to_dir):
++        mock_to_dir.return_value = (Path("/does/not/exist"), htcondor_service.WmsIdType.LOCAL)
++        run_id, run_name, message = self.service.restart("100.0")
++        self.assertIsNone(run_id)
++        self.assertIsNone(run_name)
++        self.assertIn("submit directory", message)
++        self.assertIn("not found", message)
++
++    @unittest.mock.patch("lsst.ctrl.bps.htcondor.htcondor_service._wms_id_to_dir")
++    def testNoRescueDag(self, mock_to_dir):
++        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
++            mock_to_dir.return_value = (Path(tmpdir), htcondor_service.WmsIdType.PATH)
++            run_id, run_name, message = self.service.restart(tmpdir)
++            self.assertIsNone(run_id)
++            self.assertIsNone(run_name)
++            self.assertIn("rescue DAG", message)
++
++    @unittest.mock.patch("lsst.ctrl.bps.htcondor.htcondor_service.condor_q")
++    @unittest.mock.patch("lsst.ctrl.bps.htcondor.htcondor_service._wms_id_to_dir")
++    def testAlreadyInQueue(self, mock_to_dir, mock_condor_q):
++        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
++            (Path(tmpdir) / "test.dag.rescue001").touch()
++            mock_to_dir.return_value = (Path(tmpdir), htcondor_service.WmsIdType.PATH)
++            mock_condor_q.return_value = {"schedd": {"1.0": {"GlobalJobId": "schedd#1.0#123"}}}
++            run_id, run_name, message = self.service.restart(tmpdir)
++            self.assertIsNone(run_id)
++            self.assertIsNone(run_name)
++            self.assertIn("already in the job queue", message)
++            self.assertIn("schedd#1.0#123", message)
++
++    @unittest.mock.patch("lsst.ctrl.bps.htcondor.htcondor_service.read_dag_status")
++    @unittest.mock.patch("lsst.ctrl.bps.htcondor.htcondor_service.condor_q")
++    @unittest.mock.patch("lsst.ctrl.bps.htcondor.htcondor_service._wms_id_to_dir")
++    def testAllJobsFinished(self, mock_to_dir, mock_condor_q, mock_status):
++        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
++            (Path(tmpdir) / "test.dag.rescue001").touch()
++            mock_to_dir.return_value = (Path(tmpdir), htcondor_service.WmsIdType.PATH)
++            mock_condor_q.return_value = {}
++            mock_status.return_value = {"NodesTotal": 5, "NodesDone": 5}
++            run_id, run_name, message = self.service.restart(tmpdir)
++            self.assertIsNone(run_id)
++            self.assertIsNone(run_name)
++            self.assertIn("finished successfully", message)
++
++    @unittest.mock.patch("lsst.ctrl.bps.htcondor.htcondor_service.htc_backup_files")
++    @unittest.mock.patch("lsst.ctrl.bps.htcondor.htcondor_service.read_dag_info")
++    @unittest.mock.patch("lsst.ctrl.bps.htcondor.htcondor_service.read_dag_status")
++    @unittest.mock.patch("lsst.ctrl.bps.htcondor.htcondor_service.condor_q")
++    @unittest.mock.patch("lsst.ctrl.bps.htcondor.htcondor_service._wms_id_to_dir")
++    def testNoCondorSub(self, mock_to_dir, mock_condor_q, mock_status, mock_read_info, mock_backup):
++        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
++            (Path(tmpdir) / "test.dag.rescue001").touch()
++            mock_to_dir.return_value = (Path(tmpdir), htcondor_service.WmsIdType.PATH)
++            mock_condor_q.return_value = {}
++            mock_status.return_value = {"NodesTotal": 5, "NodesDone": 3}
++            mock_read_info.return_value = (
++                "info.json",
++                {"schedd": {"1.0": {"bps_job_summary": "sum", "bps_run_quanta": "quanta"}}},
++            )
++            mock_backup.return_value = Path(tmpdir) / "test.dag.rescue001"
++            run_id, run_name, message = self.service.restart(tmpdir)
++            self.assertIsNone(run_id)
++            self.assertIsNone(run_name)
++            self.assertIn("submit description file not found", message)
++
++    @unittest.mock.patch("lsst.ctrl.bps.htcondor.htcondor_service.htc_submit_dag")
++    @unittest.mock.patch("lsst.ctrl.bps.htcondor.htcondor_service.htc_create_submit_from_file")
++    @unittest.mock.patch("lsst.ctrl.bps.htcondor.htcondor_service.htc_backup_files")
++    @unittest.mock.patch("lsst.ctrl.bps.htcondor.htcondor_service.read_dag_info")
++    @unittest.mock.patch("lsst.ctrl.bps.htcondor.htcondor_service.read_dag_status")
++    @unittest.mock.patch("lsst.ctrl.bps.htcondor.htcondor_service.condor_q")
++    @unittest.mock.patch("lsst.ctrl.bps.htcondor.htcondor_service._wms_id_to_dir")
++    def testSubmitInfoUnavailable(
++        self,
++        mock_to_dir,
++        mock_condor_q,
++        mock_status,
++        mock_read_info,
++        mock_backup,
++        mock_create,
++        mock_submit,
++    ):
++        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
++            (Path(tmpdir) / "test.dag.rescue001").touch()
++            (Path(tmpdir) / "test.dag.condor.sub").touch()
++            mock_to_dir.return_value = (Path(tmpdir), htcondor_service.WmsIdType.PATH)
++            mock_condor_q.return_value = {}
++            mock_status.return_value = {"NodesTotal": 5, "NodesDone": 3}
++            mock_read_info.return_value = (
++                "info.json",
++                {"schedd": {"1.0": {"bps_job_summary": "sum", "bps_run_quanta": "quanta"}}},
++            )
++            mock_backup.return_value = Path(tmpdir) / "test.dag.rescue001"
++            mock_submit.return_value = {}
++            run_id, run_name, message = self.service.restart(tmpdir)
++            self.assertIsNone(run_id)
++            self.assertIsNone(run_name)
++            self.assertEqual(message, "DAGMan job information unavailable")
++
++    @unittest.mock.patch("lsst.ctrl.bps.htcondor.htcondor_service.write_dag_info")
++    @unittest.mock.patch("lsst.ctrl.bps.htcondor.htcondor_service.htc_submit_dag")
++    @unittest.mock.patch("lsst.ctrl.bps.htcondor.htcondor_service.htc_create_submit_from_file")
++    @unittest.mock.patch("lsst.ctrl.bps.htcondor.htcondor_service.htc_backup_files")
++    @unittest.mock.patch("lsst.ctrl.bps.htcondor.htcondor_service.read_dag_info")
++    @unittest.mock.patch("lsst.ctrl.bps.htcondor.htcondor_service.read_dag_status")
++    @unittest.mock.patch("lsst.ctrl.bps.htcondor.htcondor_service.condor_q")
++    @unittest.mock.patch("lsst.ctrl.bps.htcondor.htcondor_service._wms_id_to_dir")
++    def testSuccess(
++        self,
++        mock_to_dir,
++        mock_condor_q,
++        mock_status,
++        mock_read_info,
++        mock_backup,
++        mock_create,
++        mock_submit,
++        mock_write_info,
++    ):
++        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
++            (Path(tmpdir) / "test.dag.rescue001").touch()
++            (Path(tmpdir) / "test.dag.condor.sub").touch()
++            mock_to_dir.return_value = (Path(tmpdir), htcondor_service.WmsIdType.PATH)
++            mock_condor_q.return_value = {}
++            mock_status.return_value = {"NodesTotal": 5, "NodesDone": 3}
++            info_filename = "info.json"
++            mock_read_info.return_value = (
++                info_filename,
++                {"schedd": {"1.0": {"bps_job_summary": "sum", "bps_run_quanta": "quanta"}}},
++            )
++            mock_backup.return_value = Path(tmpdir) / "test.dag.rescue001"
++            schedd_dag_info = {"schedd": {"2.0": {"ClusterId": 2, "ProcId": 0, "bps_run": "myrun"}}}
++            mock_submit.return_value = schedd_dag_info
++
++            run_id, run_name, message = self.service.restart(tmpdir)
++
++            self.assertEqual(run_id, "2.0")
++            self.assertEqual(run_name, "myrun")
++            self.assertEqual(message, "")
++            mock_write_info.assert_called_once_with(info_filename, schedd_dag_info)
++            # Summaries from the previous run should be carried forward.
++            dag_ad = schedd_dag_info["schedd"]["2.0"]
++            self.assertEqual(dag_ad["bps_job_summary"], "sum")
++            self.assertEqual(dag_ad["bps_run_quanta"], "quanta")
++
++
++class RunSubmissionChecksTestCase(unittest.TestCase):
++    """Test HTCondorService.run_submission_checks."""
++
++    @staticmethod
++    def _make_service(config_dict):
++        config = BpsConfig(config_dict, wms_service_class_fqn="lsst.ctrl.bps.htcondor.HTCondorService")
++        return htcondor_service.HTCondorService(config)
++
++    def testBpsMakeCommandMissing(self):
++        # bpsMakeCommand absent defaults to True, so no checks are performed.
++        service = self._make_service({})
++        self.assertIsNone(service.run_submission_checks())
++
++    def testBpsMakeCommandTrue(self):
++        service = self._make_service({"bpsMakeCommand": True})
++        self.assertIsNone(service.run_submission_checks())
++
++    def testMissingPayloadCommand(self):
++        service = self._make_service({"bpsMakeCommand": False})
++        with self.assertRaisesRegex(KeyError, "Missing 'payloadCommand'"):
++            service.run_submission_checks()
++
++    def testPayloadCommandWithoutSetupEnv(self):
++        # payloadCommand present but does not reference setupEnv, so the
++        # remaining checks are skipped.
++        service = self._make_service({"bpsMakeCommand": False, "payloadCommand": "run_thing --flag"})
++        self.assertIsNone(service.run_submission_checks())
++
++    def testMissingSetupEnv(self):
++        service = self._make_service({"bpsMakeCommand": False, "payloadCommand": "run_thing {setupEnv}"})
++        with self.assertRaisesRegex(KeyError, "Missing 'setupEnv'"):
++            service.run_submission_checks()
++
++    def testSetupEnvWithoutLsstVersion(self):
++        service = self._make_service(
++            {
++                "bpsMakeCommand": False,
++                "payloadCommand": "run_thing {setupEnv}",
++                "setupEnv": "source /opt/lsst/setup.sh",
++            }
++        )
++        self.assertIsNone(service.run_submission_checks())
++
++    def testMissingLsstVersion(self):
++        service = self._make_service(
++            {
++                "bpsMakeCommand": False,
++                "payloadCommand": "run_thing {setupEnv}",
++                "setupEnv": "setup lsst_distrib -t {lsstVersion}",
++            }
++        )
++        with self.assertRaisesRegex(KeyError, "Missing 'lsstVersion'"):
++            service.run_submission_checks()
++
++    def testAllPresent(self):
++        service = self._make_service(
++            {
++                "bpsMakeCommand": False,
++                "payloadCommand": "run_thing {setupEnv}",
++                "setupEnv": "setup lsst_distrib -t {lsstVersion}",
++                "lsstVersion": "w_2026_01",
++            }
++        )
++        self.assertIsNone(service.run_submission_checks())
+diff --git a/tests/test_htcondor_workflow.py b/tests/test_htcondor_workflow.py
+new file mode 100644
+index 0000000..6e3f094
+--- /dev/null
++++ b/tests/test_htcondor_workflow.py
+@@ -0,0 +1,50 @@
++# This file is part of ctrl_bps_htcondor.
++#
++# Developed for the LSST Data Management System.
++# This product includes software developed by the LSST Project
++# (https://www.lsst.org).
++# See the COPYRIGHT file at the top-level directory of this distribution
++# for details of code ownership.
++#
++# This software is dual licensed under the GNU General Public License and also
++# under a 3-clause BSD license. Recipients may choose which of these licenses
++# to use; please see the files gpl-3.0.txt and/or bsd_license.txt,
++# respectively.  If you choose the GPL option then the following text applies
++# (but note that there is still no warranty even if you opt for BSD instead):
++#
++# This program is free software: you can redistribute it and/or modify
++# it under the terms of the GNU General Public License as published by
++# the Free Software Foundation, either version 3 of the License, or
++# (at your option) any later version.
++#
++# This program is distributed in the hope that it will be useful,
++# but WITHOUT ANY WARRANTY; without even the implied warranty of
++# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++# GNU General Public License for more details.
++#
++# You should have received a copy of the GNU General Public License
++# along with this program.  If not, see <https://www.gnu.org/licenses/>.
++
++"""Unit tests for the HTCondor WMS workflow class and related functions."""
++
++import logging
++import unittest
++
++from lsst.ctrl.bps import BpsConfig
++from lsst.ctrl.bps.htcondor.htcondor_workflow import HTCondorWorkflow
++from lsst.ctrl.bps.htcondor.lssthtc import HTCDag
++
++logger = logging.getLogger("lsst.ctrl.bps.htcondor")
++
++
++class HTCondorWorkflowTestCase(unittest.TestCase):
++    """Test selected methods of the HTCondor WMS workflow class."""
++
++    @unittest.mock.patch("lsst.ctrl.bps.htcondor.htcondor_workflow._update_job_summary")
++    def testAddToParentWorkflow(self, mock_update):
++        config = BpsConfig({"bps_defined": {"submitPath": "/mock/path"}})
++        workflow = HTCondorWorkflow("workflow1")
++        workflow.dag = HTCDag()
++        workflow.dag.graph["attr"]["bps_job_summary"] = "label1:5;label2:10"
++        workflow.add_to_parent_workflow(config)
++        mock_update.assert_called_once_with("workflow1", "label1:5;label2:10", "/mock/path")
+diff --git a/tests/test_lssthtc.py b/tests/test_lssthtc.py
+index e612698..cddea74 100644
+--- a/tests/test_lssthtc.py
++++ b/tests/test_lssthtc.py
+@@ -36,8 +36,10 @@ import unittest
+ from shutil import copy2, copytree, ignore_patterns, rmtree, which
+ 
+ import htcondor
++from dag_test_utils import make_lazy_dag
+ 
+ from lsst.ctrl.bps import BpsConfig
++from lsst.ctrl.bps.bps_utils import chdir
+ from lsst.ctrl.bps.htcondor import dagman_configurator, htcondor_config, lssthtc
+ from lsst.daf.butler import Config
+ from lsst.utils.tests import temporaryDirectory
+@@ -374,6 +376,7 @@ class SummarizeDagTestCase(unittest.TestCase):
+             )
+ 
+     def test_subdags(self):
++        self.maxDiff = None
+         with temporaryDirectory() as tmp_dir:
+             submit_dir = os.path.join(tmp_dir, "group_running_1")
+             copytree(f"{TESTDIR}/data/group_running_1", submit_dir, ignore=ignore_patterns("*~", ".???*"))
+@@ -1419,7 +1422,9 @@ class ReadDagInfoTestCase(unittest.TestCase):
+     def testSuccess(self):
+         with temporaryDirectory() as tmp_dir:
+             copy2(f"{TESTDIR}/data/tiny_success/tiny_success.info.json", tmp_dir)
+-            results = lssthtc.read_dag_info(tmp_dir)
++            filename, results = lssthtc.read_dag_info(tmp_dir)
++            self.assertIn("info.json", str(filename))
++            self.assertTrue(pathlib.Path(filename).is_file())
+ 
+         truth = {
+             "test02": {
+@@ -1450,7 +1455,7 @@ class ReadDagInfoTestCase(unittest.TestCase):
+             with unittest.mock.patch("lsst.ctrl.bps.htcondor.lssthtc.open") as mocked_open:
+                 mocked_open.side_effect = PermissionError
+                 with self.assertLogs("lsst.ctrl.bps.htcondor", level="DEBUG") as cm:
+-                    results = lssthtc.read_dag_info(tmp_dir)
++                    _, results = lssthtc.read_dag_info(tmp_dir)
+                 self.assertIn("Retrieving DAGMan job information failed:", cm.output[-1])
+                 self.assertEqual({}, results)
+ 
+@@ -1476,7 +1481,7 @@ class HtcWriteCondorFileTestCase(unittest.TestCase):
+             }
+             expected = [
+                 "executable=$(CTRL_MPEXEC_DIR)/bin/pipetask\n",
+-                "arguments=-a -b 2 -c\n",
++                'arguments="-a -b 2 -c"\n',
+                 "request_memory=2000\n",
+                 "environment=\"one=1 two=\"2\" three='spacey 'quoted' value'\"\n",
+                 f"output={job_name}.$(Cluster).out\n",
+@@ -1617,7 +1622,7 @@ class HtcDagTestCase(unittest.TestCase):
+ 
+         self.subfile_expected = [
+             "executable=/usr/bin/echo\n",
+-            "arguments=foo\n",
++            'arguments="foo"\n',
+             "output=test_job.$(Cluster).out\n",
+             "error=test_job.$(Cluster).out\n",
+             "log=test_job.$(Cluster).log\n",
+@@ -1638,7 +1643,6 @@ class HtcDagTestCase(unittest.TestCase):
+             dagfile_expected = [
+                 f"CONFIG {wms_config_filename}\n",
+                 f'JOB {job.name} "{job.subfile}"\n',
+-                f"DOT {self.dag.name}.dot\n",
+                 f"NODE_STATUS_FILE {self.dag.name}.node_status\n",
+                 f'SET_JOB_ATTR bps_wms_config_path= "{wms_config_filename}"\n',
+             ]
+@@ -1661,7 +1665,6 @@ class HtcDagTestCase(unittest.TestCase):
+             job = self.dag.nodes["test_job"]["data"]
+             dagfile_expected = [
+                 f'JOB {job.name} "{job.subfile}"\n',
+-                f"DOT {self.dag.name}.dot\n",
+                 f"NODE_STATUS_FILE {self.dag.name}.node_status\n",
+             ]
+ 
+@@ -1678,6 +1681,115 @@ class HtcDagTestCase(unittest.TestCase):
+                 subfile_actual = f.readlines()
+                 self.assertEqual(subfile_actual, self.subfile_expected)
+ 
++    def testWriteLazySubdag(self):
++        self.maxDiff = None
++        dag, truth_files = make_lazy_dag("test1", True)
++        dag.graph["write_dot"] = True
++        with temporaryDirectory() as tmp_dir:
++            dag.write(tmp_dir, "", "")
++            with open(os.path.join(tmp_dir, dag.graph["dag_filename"]), encoding="utf-8") as f:
++                dagfile_actual = f.readlines()
++                self.assertIn("DOT test1.dot\n", dagfile_actual)
++
++            all_files = []
++            for root, _, files in pathlib.Path(tmp_dir).walk():
++                relroot = pathlib.Path(root).relative_to(tmp_dir)
++                all_files.extend([str(relroot / f) for f in files])
++            self.assertEqual(sorted(all_files), sorted(truth_files))
++
++    @staticmethod
++    def _make_simple_job(name):
++        job = lssthtc.HTCJob(name=name)
++        job.add_job_cmds({"executable": "/usr/bin/echo", "arguments": name})
++        job.subfile = f"{name}.sub"
++        return job
++
++    def testWriteEdgesAndSpecialJobs(self):
++        self.maxDiff = None
++        dag = lssthtc.HTCDag(name="test_special")
++        dag.add_attribs({"bps_run": "myrun"})
++        dag.add_job(self._make_simple_job("jobA"))
++        dag.add_job(self._make_simple_job("jobB"))
++        dag.add_job_relationships(["jobA"], ["jobB"])
++        dag.add_final_job(self._make_simple_job("finalJob"))
++        dag.add_service_job(self._make_simple_job("svc"))
++
++        dagfile_expected = [
++            'JOB jobA "jobA.sub"\n',
++            'JOB jobB "jobB.sub"\n',
++            "PARENT jobA CHILD jobB\n",
++            f"NODE_STATUS_FILE {dag.name}.node_status\n",
++            'SET_JOB_ATTR bps_run= "myrun"\n',
++            'FINAL finalJob "finalJob.sub"\n',
++            'SERVICE svc "svc.sub"\n',
++        ]
++
++        with temporaryDirectory() as tmp_dir:
++            dag.write(tmp_dir, "", "")
++            with open(os.path.join(tmp_dir, dag.graph["dag_filename"]), encoding="utf-8") as f:
++                self.assertEqual(f.readlines(), dagfile_expected)
++            # Submit files are written for regular and special jobs.
++            for subfile in ("jobA.sub", "jobB.sub", "finalJob.sub", "svc.sub"):
++                self.assertTrue(os.path.exists(os.path.join(tmp_dir, subfile)))
++
++    def testWriteDagSubdir(self):
++        # A non-empty dag_subdir places the .dag file (and DIR clause) under
++        # that subdirectory, creating it as needed.
++        dag = lssthtc.HTCDag(name="test_subdir")
++        dag.add_job(self._make_simple_job("jobA"))
++
++        with temporaryDirectory() as tmp_dir:
++            dag.write(tmp_dir, "", "daglevel")
++            self.assertEqual(dag.graph["dag_filename"], "daglevel/test_subdir.dag")
++            self.assertTrue(os.path.exists(os.path.join(tmp_dir, "daglevel", "test_subdir.dag")))
++
++    def testWriteMissingJobData(self):
++        # A node without the "data" key should raise KeyError.
++        dag = lssthtc.HTCDag(name="test_baddata")
++        dag.add_node("orphan")  # no data=... provided
++        with temporaryDirectory() as tmp_dir:
++            with self.assertRaises(KeyError):
++                dag.write(tmp_dir, "", "")
++
++
++class WriteDagInfoTestCase(unittest.TestCase):
++    """Test for write_dag_info function."""
++
++    def setUp(self):
++        self.run = "u_testuser_DM-53494_20260220T001651Z"
++        self.data = {
++            "mycomputer": {
++                "24390.0": {
++                    "ClusterId": 24390,
++                    "GlobalJobId": "mycomputer#24390.0#1771546612",
++                    "bps_run": self.run,
++                    "bps_isjob": "True",
++                    "bps_payload": "DM-53494",
++                    "bps_project": "dev",
++                    "bps_runsite": "site1",
++                    "bps_campaign": "ci_rc2",
++                    "bps_operator": "testuser",
++                    "bps_run_quanta": "",
++                    "bps_job_summary": "buildQuantumGraph:1;preparePayloadWorkflow:1;dummyJob:1",
++                    "bps_wms_service": "lsst.ctrl.bps.htcondor.htcondor_service.HTCondorService",
++                    "bps_wms_workflow": "lsst.ctrl.bps.htcondor.htcondor_workflow.HTCondorWorkflow",
++                    "bps_wms_config_path": "dagman.conf",
++                }
++            }
++        }
++
++    def testWrite(self):
++        with temporaryDirectory() as tmp_dir:
++            with chdir(tmp_dir):
++                path = pathlib.Path(tmp_dir) / "test.info.json"
++                filename = lssthtc.write_dag_info(path, self.data)
++                self.assertTrue(path.is_file(), f"File not found at {path}")
++                self.assertEqual(filename, path)
++
++                read_filename, read_data = lssthtc.read_dag_info(tmp_dir)
++                self.assertEqual(read_filename, path)
++                self.assertEqual(read_data, self.data)
++
+ 
+ if __name__ == "__main__":
+     unittest.main()
+diff --git a/tests/test_prepare_utils.py b/tests/test_prepare_utils.py
+index 207908f..54b759d 100644
+--- a/tests/test_prepare_utils.py
++++ b/tests/test_prepare_utils.py
+@@ -30,6 +30,9 @@
+ import logging
+ import os
+ import unittest
++from copy import deepcopy
++
++from networkx import is_isomorphic
+ 
+ from lsst.ctrl.bps import (
+     BPS_DEFAULTS,
+@@ -40,8 +43,15 @@ from lsst.ctrl.bps import (
+     GenericWorkflowFile,
+     GenericWorkflowJob,
+ )
+-from lsst.ctrl.bps.htcondor import prepare_utils
+-from lsst.ctrl.bps.tests.gw_test_utils import make_3_label_workflow, make_3_label_workflow_groups_sort
++from lsst.ctrl.bps.htcondor import lssthtc, prepare_utils
++from lsst.ctrl.bps.htcondor.htcondor_config import HTC_DEFAULTS_URI
++from lsst.ctrl.bps.tests.gw_test_utils import (
++    make_3_label_workflow,
++    make_3_label_workflow_groups_sort,
++    make_lazy_workflow,
++)
++from lsst.daf.butler import Config
++from lsst.utils.tests import temporaryDirectory
+ 
+ logger = logging.getLogger("lsst.ctrl.bps.htcondor")
+ 
+@@ -53,7 +63,13 @@ class TranslateJobCmdsTestCase(unittest.TestCase):
+ 
+     def setUp(self):
+         self.gw_exec = GenericWorkflowExec("test_exec", "/dummy/dir/pipetask")
+-        self.cached_vals = {"profile": {}, "bpsUseShared": True, "memoryLimit": 32768}
++        self.cached_vals = {
++            "profile": {},
++            "bpsUseShared": True,
++            "memoryLimit": 32768,
++            "bpsMakeCommand": True,
++            "bpsUseHTCEnvironment": True,
++        }
+ 
+     def testRetryUnlessNone(self):
+         gwjob = GenericWorkflowJob("retryUnless", "label1", executable=self.gw_exec)
+@@ -82,9 +98,9 @@ class TranslateJobCmdsTestCase(unittest.TestCase):
+ 
+     def testEnvironmentBasic(self):
+         gwjob = GenericWorkflowJob("jobEnvironment", "label1", executable=self.gw_exec)
+-        gwjob.environment = {"TEST_INT": 1, "TEST_STR": "TWO"}
++        gwjob.environment = {"TEST_INT": "1", "TEST_STR": "TWO"}
+         htc_commands = prepare_utils._translate_job_cmds(self.cached_vals, None, gwjob)
+-        self.assertEqual(htc_commands["environment"], "TEST_INT=1 TEST_STR='TWO'")
++        self.assertEqual(htc_commands["environment"], "TEST_INT='1' TEST_STR='TWO'")
+ 
+     def testEnvironmentSpaces(self):
+         gwjob = GenericWorkflowJob("jobEnvironment", "label1", executable=self.gw_exec)
+@@ -108,7 +124,7 @@ class TranslateJobCmdsTestCase(unittest.TestCase):
+         gwjob = GenericWorkflowJob("jobEnvironment", "label1", executable=self.gw_exec)
+         gwjob.environment = {"TEST_ENV_VAR": "<ENV:CTRL_BPS_DIR>/tests"}
+         htc_commands = prepare_utils._translate_job_cmds(self.cached_vals, None, gwjob)
+-        self.assertEqual(htc_commands["environment"], "TEST_ENV_VAR='$ENV(CTRL_BPS_DIR)/tests'")
++        self.assertEqual(htc_commands["environment"], "TEST_ENV_VAR='${CTRL_BPS_DIR}/tests'")
+ 
+     def testPeriodicRelease(self):
+         gwjob = GenericWorkflowJob("periodicRelease", "label1", executable=self.gw_exec)
+@@ -118,9 +134,9 @@ class TranslateJobCmdsTestCase(unittest.TestCase):
+         htc_commands = prepare_utils._translate_job_cmds(self.cached_vals, None, gwjob)
+         release = (
+             "JobStatus == 5 && NumJobStarts <= JobMaxRetries && "
+-            "(HoldReasonCode =?= 34 && HoldReasonSubCode =?= 0 || "
++            "(HoldReasonCode =?= 12 || (HoldReasonCode =?= 34 && HoldReasonSubCode =?= 0 || "
+             "HoldReasonCode =?= 3 && HoldReasonSubCode =?= 34) && "
+-            "min({int(2048 * pow(2, NumJobStarts - 1)), 32768}) < 32768"
++            "min({int(2048 * pow(2, NumJobStarts - 1)), 32768}) < 32768)"
+         )
+         self.assertEqual(htc_commands["periodic_release"], release)
+ 
+@@ -167,6 +183,103 @@ class TranslateJobCmdsTestCase(unittest.TestCase):
+         self.assertEqual(htc_commands["arguments"], new_arguments)
+ 
+ 
++class TranslateCommandLineTestCase(unittest.TestCase):
++    """Test _translate_command_line method."""
++
++    def setUp(self):
++        self.gw_exec = GenericWorkflowExec("test_exec", "/dummy/dir/pipetask")
++        self.cached_vals = {"bpsUseShared": True, "bpsMakeCommand": True, "bpsUseHTCEnvironment": True}
++
++    def _make_job(self, name="job1", executable=None, arguments=None):
++        gwjob = GenericWorkflowJob(name, "label1", executable=executable or self.gw_exec)
++        gw = GenericWorkflow("test1")
++        gw.add_job(gwjob)
++        if arguments is not None:
++            gwjob.arguments = arguments
++        return gw, gwjob
++
++    def testMakeCommandBasic(self):
++        # Default bpsMakeCommand (True), no executable transfer, no arguments.
++        gw, gwjob = self._make_job()
++        jobcmds = prepare_utils._translate_command_line(self.cached_vals, gw, gwjob)
++        self.assertEqual(jobcmds["getenv"], "True")
++        self.assertEqual(jobcmds["executable"], "/dummy/dir/pipetask")
++        self.assertNotIn("transfer_executable", jobcmds)
++        self.assertNotIn("arguments", jobcmds)
++
++    def testMakeCommandTransferExecutable(self):
++        gw_exec = GenericWorkflowExec("test_exec", "/dummy/dir/pipetask", transfer_executable=True)
++        gw, gwjob = self._make_job(executable=gw_exec)
++        jobcmds = prepare_utils._translate_command_line(self.cached_vals, gw, gwjob)
++        self.assertEqual(jobcmds["transfer_executable"], "True")
++        self.assertEqual(jobcmds["executable"], "/dummy/dir/pipetask")
++
++    def testMakeCommandExecutableEnvVar(self):
++        # Environment placeholders in the executable are converted to HTCondor
++        # env syntax when the executable is not transferred.
++        gw_exec = GenericWorkflowExec("test_exec", "<ENV:CTRL_BPS_DIR>/bin/pipetask")
++        gw, gwjob = self._make_job(executable=gw_exec)
++        jobcmds = prepare_utils._translate_command_line(self.cached_vals, gw, gwjob)
++        self.assertEqual(jobcmds["executable"], "$ENV(CTRL_BPS_DIR)/bin/pipetask")
++
++    def testMakeCommandArguments(self):
++        # Arguments should have cmd, wms, file, and env placeholders replaced.
++        gw, gwjob = self._make_job(arguments="run <FILE:qg> --attempt <WMS:attemptNum> {opt}")
++        gwjob.cmdvals = {"opt": "X"}
++        gwfile = GenericWorkflowFile("qg", src_uri="/path/to/test.qg", wms_transfer=True, job_shared=True)
++        gw.add_job_inputs(gwjob.name, [gwfile])
++        jobcmds = prepare_utils._translate_command_line(self.cached_vals, gw, gwjob)
++        self.assertEqual(jobcmds["arguments"], "run /path/to/test.qg --attempt $$([NumJobStarts]) X")
++
++    def testPayloadCommandBasic(self):
++        # bpsMakeCommand False wraps the payloadCommand in /bin/bash -c.
++        gw, gwjob = self._make_job(arguments="pipetask run")
++        cached_vals = {
++            "bpsUseShared": True,
++            "bpsMakeCommand": False,
++            "payloadCommand": "setup; {gwjobCommand}",
++        }
++        jobcmds = prepare_utils._translate_command_line(cached_vals, gw, gwjob)
++        self.assertEqual(jobcmds["executable"], "/bin/bash")
++        self.assertEqual(jobcmds["transfer_executable"], "False")
++        self.assertNotIn("getenv", jobcmds)
++        self.assertEqual(jobcmds["arguments"], "-c 'setup; /dummy/dir/pipetask pipetask run'")
++
++    def testPayloadCommandStripsNewlines(self):
++        gw, gwjob = self._make_job(arguments="run")
++        cached_vals = {
++            "bpsUseShared": True,
++            "bpsMakeCommand": False,
++            "payloadCommand": "setup;\n{gwjobCommand}",
++        }
++        jobcmds = prepare_utils._translate_command_line(cached_vals, gw, gwjob)
++        self.assertEqual(jobcmds["arguments"], "-c 'setup;/dummy/dir/pipetask run'")
++
++    def testPayloadCommandExecutableEnvVar(self):
++        # Environment placeholders in the executable use shell syntax here.
++        gw_exec = GenericWorkflowExec("test_exec", "<ENV:CTRL_BPS_DIR>/bin/pipetask")
++        gw, gwjob = self._make_job(executable=gw_exec, arguments="go")
++        cached_vals = {"bpsUseShared": True, "bpsMakeCommand": False, "payloadCommand": "{gwjobCommand}"}
++        jobcmds = prepare_utils._translate_command_line(cached_vals, gw, gwjob)
++        self.assertEqual(jobcmds["arguments"], "-c '${CTRL_BPS_DIR}/bin/pipetask go'")
++
++    def testPayloadCommandTransferExecutable(self):
++        # Transferred executable is added to the job inputs and chmod'd.
++        gw_exec = GenericWorkflowExec("test_exec", "/dummy/dir/pipetask", transfer_executable=True)
++        gw, gwjob = self._make_job(executable=gw_exec, arguments="sub")
++        cached_vals = {"bpsUseShared": True, "bpsMakeCommand": False, "payloadCommand": "{gwjobCommand}"}
++        jobcmds = prepare_utils._translate_command_line(cached_vals, gw, gwjob)
++        self.assertEqual(jobcmds["arguments"], "-c 'chmod u+x pipetask; ./pipetask sub'")
++        input_names = [f.name for f in gw.get_job_inputs(gwjob.name, data=True)]
++        self.assertIn("test_exec", input_names)
++
++    def testEnvironment(self):
++        gw, gwjob = self._make_job()
++        gwjob.environment = {"TEST_INT": "1", "TEST_STR": "TWO"}
++        jobcmds = prepare_utils._translate_command_line(self.cached_vals, gw, gwjob)
++        self.assertEqual(jobcmds["environment"], "TEST_INT='1' TEST_STR='TWO'")
++
++
+ class TranslateDagCmdsTestCase(unittest.TestCase):
+     """Test _translate_dag_cmds method."""
+ 
+@@ -220,32 +333,6 @@ class GatherSiteValuesTestCase(unittest.TestCase):
+         results = prepare_utils._gather_site_values(config, compute_site)
+         self.assertEqual(results["memoryLimit"], BPS_DEFAULTS["memoryLimit"])
+ 
+-    def testGlobalNodeset(self):
+-        config = BpsConfig(
+-            {"nodeset": "global_node_set_{campaign}", "campaign": "DRP"},
+-            search_order=BPS_SEARCH_ORDER,
+-            defaults=BPS_DEFAULTS,
+-            wms_service_class_fqn="lsst.ctrl.bps.htcondor.HTCondorService",
+-        )
+-        compute_site = "fr"
+-        results = prepare_utils._gather_site_values(config, compute_site)
+-        self.assertEqual(results["nodeset"], "global_node_set_DRP")
+-
+-    def testSiteNodeset(self):
+-        config = BpsConfig(
+-            {
+-                "nodeset": "global_node_set_{campaign}",
+-                "campaign": "DRP",
+-                "site": {"fr": {"nodeset": "fr_node_set_{campaign}"}},
+-            },
+-            search_order=BPS_SEARCH_ORDER,
+-            defaults=BPS_DEFAULTS,
+-            wms_service_class_fqn="lsst.ctrl.bps.htcondor.HTCondorService",
+-        )
+-        compute_site = "fr"
+-        results = prepare_utils._gather_site_values(config, compute_site)
+-        self.assertEqual(results["nodeset"], "fr_node_set_DRP")
+-
+     def testAttrsProfile(self):
+         test_values = {
+             "bpsNodeset": "DEVSET",
+@@ -276,7 +363,6 @@ class GatherLabelValuesTestCase(unittest.TestCase):
+ 
+     def testClusterLabel(self):
+         # Test cluster value overrides pipetask.
+-        label = "label1"
+         config = BpsConfig(
+             {
+                 "cluster": {
+@@ -287,12 +373,13 @@ class GatherLabelValuesTestCase(unittest.TestCase):
+                     }
+                 },
+                 "pipetask": {"label1": {"releaseExpr": "pipetask_val"}},
++                "site": {"site1": {}},
+             },
+             search_order=BPS_SEARCH_ORDER,
+             defaults=BPS_DEFAULTS,
+             wms_service_class_fqn="lsst.ctrl.bps.htcondor.HTCondorService",
+         )
+-        results = prepare_utils._gather_label_values(config, label)
++        results = prepare_utils._gather_label_values(config, "label1")
+         self.assertEqual(
+             results,
+             {
+@@ -300,6 +387,10 @@ class GatherLabelValuesTestCase(unittest.TestCase):
+                 "profile": {"prof_val1": 3},
+                 "releaseExpr": "cluster_val",
+                 "overwriteJobFiles": False,
++                "bpsMakeCommand": True,
++                "bpsUseHTCEnvironment": True,
++                "bpsUseShared": True,
++                "memoryLimit": 491520,
+             },
+         )
+ 
+@@ -313,7 +404,8 @@ class GatherLabelValuesTestCase(unittest.TestCase):
+                         "overwriteJobFiles": False,
+                         "profile": {"condor": {"prof_val1": 3}},
+                     }
+-                }
++                },
++                "site": {"site1": {}},
+             },
+             search_order=BPS_SEARCH_ORDER,
+             defaults=BPS_DEFAULTS,
+@@ -324,47 +416,121 @@ class GatherLabelValuesTestCase(unittest.TestCase):
+             results,
+             {
+                 "attrs": {},
++                "bpsMakeCommand": True,
++                "bpsUseHTCEnvironment": True,
++                "bpsUseShared": True,
++                "memoryLimit": 491520,
++                "overwriteJobFiles": False,
+                 "profile": {"prof_val1": 3},
+                 "releaseExpr": "pipetask_val",
+-                "overwriteJobFiles": False,
+             },
+         )
+ 
+     def testNoSection(self):
+         label = "notThere"
+         config = BpsConfig(
+-            {},
++            {"site": {"site1": {}}},
+             search_order=BPS_SEARCH_ORDER,
+             defaults=BPS_DEFAULTS,
+             wms_service_class_fqn="lsst.ctrl.bps.htcondor.HTCondorService",
+         )
+         results = prepare_utils._gather_label_values(config, label)
+-        self.assertEqual(results, {"attrs": {}, "profile": {}, "overwriteJobFiles": True})
++        self.assertEqual(
++            results,
++            {
++                "attrs": {},
++                "profile": {},
++                "overwriteJobFiles": True,
++                "bpsMakeCommand": True,
++                "bpsUseHTCEnvironment": True,
++                "bpsUseShared": True,
++                "memoryLimit": 491520,
++            },
++        )
+ 
+     def testNoOverwriteSpecified(self):
+         label = "notthere"
+         config = BpsConfig(
+-            {},
++            {"site": {"site1": {}}, "memoryLimit": 491520},
+             search_order=BPS_SEARCH_ORDER,
+             defaults={},
+             wms_service_class_fqn="lsst.ctrl.bps.htcondor.HTCondorService",
+         )
+         results = prepare_utils._gather_label_values(config, label)
+-        self.assertEqual(results, {"attrs": {}, "profile": {}, "overwriteJobFiles": True})
++        self.assertEqual(
++            results,
++            {
++                "attrs": {},
++                "profile": {},
++                "overwriteJobFiles": True,
++                "bpsMakeCommand": True,
++                "bpsUseHTCEnvironment": True,
++                "bpsUseShared": False,
++                "memoryLimit": 491520,
++            },
++        )
+ 
+     def testFinalJob(self):
+         label = "finalJob"
+         config = BpsConfig(
+-            {"finalJob": {"profile": {"condor": {"prof_val2": 6, "+attr_val1": 5}}}},
++            {"site": {"site1": {}}, "finalJob": {"profile": {"condor": {"prof_val2": 6, "+attr_val1": 5}}}},
+             search_order=BPS_SEARCH_ORDER,
+             defaults=BPS_DEFAULTS,
+             wms_service_class_fqn="lsst.ctrl.bps.htcondor.HTCondorService",
+         )
+         results = prepare_utils._gather_label_values(config, label)
+         self.assertEqual(
+-            results, {"attrs": {"attr_val1": 5}, "profile": {"prof_val2": 6}, "overwriteJobFiles": False}
++            results,
++            {
++                "attrs": {"attr_val1": 5},
++                "profile": {"prof_val2": 6},
++                "overwriteJobFiles": False,
++                "bpsMakeCommand": True,
++                "bpsUseHTCEnvironment": True,
++                "bpsUseShared": True,
++                "memoryLimit": 491520,
++            },
+         )
+ 
++    def testGlobalNodeset(self):
++        config = BpsConfig(
++            {"nodeset": "global_node_set_{campaign}", "campaign": "DRP"},
++            search_order=BPS_SEARCH_ORDER,
++            defaults=BPS_DEFAULTS,
++            wms_service_class_fqn="lsst.ctrl.bps.htcondor.HTCondorService",
++        )
++        results = prepare_utils._gather_label_values(config, "label1")
++        self.assertEqual(results["nodeset"], "global_node_set_DRP")
++
++    def testSiteNodeset(self):
++        config = BpsConfig(
++            {
++                "nodeset": "global_node_set_{campaign}",
++                "campaign": "DRP",
++                "site": {"fr": {"nodeset": "fr_node_set_{campaign}", "siteVar": "frSiteVal"}},
++                "computeSite": "fr",
++            },
++            search_order=BPS_SEARCH_ORDER,
++            defaults=BPS_DEFAULTS,
++            wms_service_class_fqn="lsst.ctrl.bps.htcondor.HTCondorService",
++        )
++        results = prepare_utils._gather_label_values(config, "label1")
++        self.assertEqual(results["nodeset"], "fr_node_set_DRP")
++        self.assertEqual(results["siteVar"], "frSiteVal")
++
++    def testBpsMakeCommandFalse(self):
++        config = BpsConfig(
++            {
++                "bpsMakeCommand": False,
++            },
++            search_order=BPS_SEARCH_ORDER,
++            defaults=BPS_DEFAULTS,
++            wms_service_class_fqn="lsst.ctrl.bps.htcondor.HTCondorService",
++        )
++        results = prepare_utils._gather_label_values(config, "label1")
++        self.assertIn("payloadCommand", results)
++        self.assertIn("gwjobCommand", results["payloadCommand"])
++
+ 
+ class CreateCheckJobTestCase(unittest.TestCase):
+     """Test _create_check_job function."""
+@@ -391,6 +557,9 @@ class CreateCheckJobTestCase(unittest.TestCase):
+ class CreatePeriodicReleaseExprTestCase(unittest.TestCase):
+     """Test _create_periodic_release_expr function."""
+ 
++    def setUp(self):
++        self.maxDiff = None
++
+     def testNoReleaseExpr(self):
+         results = prepare_utils._create_periodic_release_expr(2048, 1, 32768, "")
+         self.assertEqual(results, "")
+@@ -404,20 +573,27 @@ class CreatePeriodicReleaseExprTestCase(unittest.TestCase):
+         results = prepare_utils._create_periodic_release_expr(2048, 2, 32768, "")
+         truth = (
+             "JobStatus == 5 && NumJobStarts <= JobMaxRetries && "
++            "(HoldReasonCode =?= 12 || "
+             "(HoldReasonCode =?= 34 && HoldReasonSubCode =?= 0 || "
+             "HoldReasonCode =?= 3 && HoldReasonSubCode =?= 34) && "
+-            "min({int(2048 * pow(2, NumJobStarts - 1)), 32768}) < 32768"
++            "min({int(2048 * pow(2, NumJobStarts - 1)), 32768}) < 32768)"
+         )
+         self.assertEqual(results, truth)
+ 
+     def testJustUserReleaseExpr(self):
+         results = prepare_utils._create_periodic_release_expr(2048, 1, 32768, "True")
+-        truth = "JobStatus == 5 && NumJobStarts <= JobMaxRetries && HoldReasonCode =!= 1 && True"
++        truth = (
++            "JobStatus == 5 && NumJobStarts <= JobMaxRetries && "
++            "(HoldReasonCode =?= 12 || HoldReasonCode =!= 1 && True)"
++        )
+         self.assertEqual(results, truth)
+ 
+     def testJustUserReleaseExprMultiplierNone(self):
+         results = prepare_utils._create_periodic_release_expr(2048, None, 32768, "True")
+-        truth = "JobStatus == 5 && NumJobStarts <= JobMaxRetries && HoldReasonCode =!= 1 && True"
++        truth = (
++            "JobStatus == 5 && NumJobStarts <= JobMaxRetries && "
++            "(HoldReasonCode =?= 12 || HoldReasonCode =!= 1 && True)"
++        )
+         self.assertEqual(results, truth)
+ 
+     def testMemoryAndUserReleaseExpr(self):
+@@ -425,7 +601,7 @@ class CreatePeriodicReleaseExprTestCase(unittest.TestCase):
+         results = prepare_utils._create_periodic_release_expr(2048, 2, 32768, "True")
+         truth = (
+             "JobStatus == 5 && NumJobStarts <= JobMaxRetries && "
+-            "((HoldReasonCode =?= 34 && HoldReasonSubCode =?= 0 || "
++            "(HoldReasonCode =?= 12 || (HoldReasonCode =?= 34 && HoldReasonSubCode =?= 0 || "
+             "HoldReasonCode =?= 3 && HoldReasonSubCode =?= 34) && "
+             "min({int(2048 * pow(2, NumJobStarts - 1)), 32768}) < 32768 || "
+             "HoldReasonCode =!= 1 && True)"
+@@ -631,5 +807,141 @@ class ReplaceWmsVarsTestCase(unittest.TestCase):
+         self.assertRegex(cm_log.output[0], "Unrecognized WMS placeholder: notThere")
+ 
+ 
++class UpdateJobSummaryTestCase(unittest.TestCase):
++    """Test _update_job_summary function."""
++
++    def setUp(self):
++        self.run = "u_testuser_DM-53494_20260220T001651Z"
++        self.filename = f"{self.run}_ctrl.info.json"
++        self.data = {
++            "mycomputer": {
++                "24390.0": {
++                    "ClusterId": 24390,
++                    "GlobalJobId": "mycomputer#24390.0#1771546612",
++                    "bps_run": f"{self.run}_ctrl",
++                    "bps_isjob": "True",
++                    "bps_payload": "DM-53494",
++                    "bps_project": "dev",
++                    "bps_runsite": "site1",
++                    "bps_campaign": "ci_rc2",
++                    "bps_operator": "testuser",
++                    "bps_run_quanta": "",
++                    "bps_job_summary": "buildQuantumGraph:1;preparePayloadWorkflow:1;dummyJob:1",
++                    "bps_wms_service": "lsst.ctrl.bps.htcondor.htcondor_service.HTCondorService",
++                    "bps_wms_workflow": "lsst.ctrl.bps.htcondor.htcondor_workflow.HTCondorWorkflow",
++                    "bps_wms_config_path": "dagman.conf",
++                }
++            }
++        }
++        self.mapping = f"{self.run}:preparePayloadWorkflow"
++        self.add_summary = "pipetaskInit:1;isr:6;finalJob:1"
++
++    def testLazyMapping(self):
++        dag_info = deepcopy(self.data)
++        dag_info["mycomputer"]["24390.0"]["bps_lazy_mapping"] = self.mapping
++        with temporaryDirectory() as tmp_dir:
++            lssthtc.write_dag_info(f"{tmp_dir}/{self.filename}", dag_info)
++
++            prepare_utils._update_job_summary(self.run, self.add_summary, str(tmp_dir))
++
++            _, results = lssthtc.read_dag_info(str(tmp_dir))
++            self.assertEqual(
++                results["mycomputer"]["24390.0"]["bps_job_summary"],
++                f"buildQuantumGraph:1;preparePayloadWorkflow:1;{self.add_summary};dummyJob:1",
++            )
++
++    def testNoLazyMapping(self):
++        # No bps_lazy_mapping at all
++        with temporaryDirectory() as tmp_dir:
++            lssthtc.write_dag_info(f"{tmp_dir}/{self.filename}", self.data)
++
++            prepare_utils._update_job_summary(self.run, self.add_summary, str(tmp_dir))
++
++            _, results = lssthtc.read_dag_info(str(tmp_dir))
++            self.assertEqual(
++                results["mycomputer"]["24390.0"]["bps_job_summary"],
++                f"{self.data['mycomputer']['24390.0']['bps_job_summary']};{self.add_summary}",
++            )
++
++    def testNoEntryLazyMapping(self):
++        # bps_lazy_mapping exists, but doesn't include this job
++        dag_info = deepcopy(self.data)
++        dag_info["mycomputer"]["24390.0"]["bps_lazy_mapping"] = "other:preparePayloadWorkflow"
++        with temporaryDirectory() as tmp_dir:
++            lssthtc.write_dag_info(f"{tmp_dir}/{self.filename}", dag_info)
++
++            prepare_utils._update_job_summary(self.run, self.add_summary, str(tmp_dir))
++
++            _, results = lssthtc.read_dag_info(str(tmp_dir))
++            self.assertEqual(
++                results["mycomputer"]["24390.0"]["bps_job_summary"],
++                f"{self.data['mycomputer']['24390.0']['bps_job_summary']};{self.add_summary}",
++            )
++
++
++class ReplaceCmdVarsTestCase(unittest.TestCase):
++    """Test _replace_cmd_vars function."""
++
++    def testKeyError(self):
++        gwjob = GenericWorkflowJob("job1", "label1")
++        with self.assertLogs(level="DEBUG") as cm_log:
++            with self.assertRaisesRegex(KeyError, ".*notthere.*"):
++                _ = prepare_utils._replace_cmd_vars("{notthere}", gwjob)
++            self.assertRegex(cm_log.output[0], ".*replacement for 'notthere' not provided.*")
++
++
++class GenericWorkflowToHTCondorDAG(unittest.TestCase):
++    """Test _generic_workflow_to_htcondor_dag function."""
++
++    def testRegularWorkflow(self):
++        timestamp = "20260130T211713Z"
++        generic_workflow = make_3_label_workflow("test1", True)
++        config = BpsConfig(
++            {
++                "bpsUseShared": True,
++                "overwriteJobFiles": False,
++                "profile": {"requirements": "dummy_val == 3"},
++                "attrs": {},
++                "nodeset": "set1",  # this shouldn't be used with auto-provisioning
++                "provisionResources": True,
++                "provisioning": {"provisioningMaxWallTime": 1200},
++                "bps_defined": {"timestamp": timestamp},
++                "saveHTCdot": True,
++            },
++            defaults=Config(HTC_DEFAULTS_URI),
++        )
++
++        results = prepare_utils._generic_workflow_to_htcondor_dag(config, generic_workflow, "/mock_dir")
++        self.assertTrue(generic_workflow.run_attrs.items() <= results.graph["attr"].items())
++        self.assertIsNotNone(results.graph["final_job"])
++        self.assertTrue(is_isomorphic(results, generic_workflow))
++        self.assertTrue(results.graph["write_dot"])
++
++    def testLazyWorkflow(self):
++        timestamp = "20260130T211713Z"
++        generic_workflow = make_lazy_workflow("test1", True)
++        config = BpsConfig(
++            {
++                "bpsUseShared": True,
++                "overwriteJobFiles": False,
++                "profile": {"requirements": "dummy_val == 3"},
++                "attrs": {},
++                "nodeset": "set1",  # this shouldn't be used with auto-provisioning
++                "provisionResources": True,
++                "provisioning": {"provisioningMaxWallTime": 1200},
++                "bps_defined": {"timestamp": timestamp},
++            },
++            defaults=Config(HTC_DEFAULTS_URI),
++        )
++
++        results = prepare_utils._generic_workflow_to_htcondor_dag(config, generic_workflow, "/mock_dir")
++        self.assertTrue(generic_workflow.run_attrs.items() <= results.graph["attr"].items())
++        self.assertIsNotNone(results.graph["final_job"])
++        # Can't test isomorphic because HTCDag will have additional job for
++        # the lazy dagman job.
++        self.assertTrue(generic_workflow.nodes <= results.nodes)
++        self.assertFalse(results.graph["write_dot"])
++
++
+ if __name__ == "__main__":
+     unittest.main()

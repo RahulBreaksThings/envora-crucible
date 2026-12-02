@@ -1,0 +1,35 @@
+{
+    "task": {
+        "path": "/var/folders/90/g8bvkw253zj9wwlmjb7v1fxc0000gn/T/harbor_task.jt9cstw0/d27e55cd-83d3-5414-934b-71c3c1c47a4d"
+    },
+    "trial_name": "d27e55cd-83d3-5414-934b-71c3c1c4__XFiFZvV",
+    "trials_dir": "/Users/macbookpro/Documents/workspace/banana/envora/harness/output/2026-10-28__21-44-05",
+    "environment_build_timeout_multiplier": 4.0,
+    "agent": {
+        "name": "crossrepo_harness.adapters.reasoning_openhands_sdk:ReasoningOpenHandsSDK",
+        "model_name": "anthropic/claude-opus-5",
+        "extra_allowed_hosts": [
+            "cc-bridge-internal"
+        ],
+        "env": {
+            "LLM_BASE_URL": "http://cc-bridge-internal:8765",
+            "LLM_API_KEY": "kaij****tub",
+            "LLM_DROP_PARAMS": "true"
+        }
+    },
+    "environment": {
+        "type": "docker",
+        "delete": false
+    },
+    "verifier": {
+        "env": {
+            "JUDGE_PROVIDER": "openai",
+            "JUDGE_MODEL": "gpt-6.1-sol",
+            "REWARDKIT_JUDGE": "openai/gpt-6.1-sol",
+            "CLAUDE_CODE_OAUTH_TOKEN": "",
+            "OPENAI_BASE_URL": "http://host.docker.internal:8788/v1",
+            "OPENAI_API_KEY": "5oaU****Ho0"
+        }
+    },
+    "job_id": "a6af1bac-dd7e-4ef2-a31b-a3510a94ecef"
+}

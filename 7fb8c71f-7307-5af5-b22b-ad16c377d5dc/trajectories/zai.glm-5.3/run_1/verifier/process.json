@@ -1,0 +1,35 @@
+{
+  "reward_authority": "process",
+  "process": {
+    "judge": {
+      "rewardkit_reward": 33.0
+    },
+    "test_output": {
+      "status": "scored",
+      "score": 1.0,
+      "earned_weight": 11.0,
+      "total_weight": 11.0,
+      "priced_total": 5,
+      "priced_answered": 5,
+      "passed": [
+        "test_s1_untouched",
+        "test_s2_build",
+        "test_s3_vet",
+        "test_s4_gofmt",
+        "test_s6_tests_ran",
+        "test_the_site_table_matches_the_rubric",
+        "test_every_site_check_is_priced_in_test_weights"
+      ],
+      "failed": [],
+      "skipped": [],
+      "errored": []
+    },
+    "build": {
+      "build_ok": 1,
+      "build_scope": "declared packages: ./pkg/db/session/internal/util ./pkg/detect/ospkg ./pkg/detect/util ./pkg/cmd/db/search ./pkg/db/session/internal/boltdb ./pkg/db/session/internal/cache ./pkg/db/session/internal/rdb ./pkg/db/session/internal/redis ./pkg/db/session/types ./pkg/db/session",
+      "build_log_tail": "+ (cd /workspace/vuls2 && go build ./pkg/db/session/internal/util)\n\n+ (cd /workspace/vuls2 && go build ./pkg/detect/ospkg)\n\n+ (cd /workspace/vuls2 && go build ./pkg/detect/util)\n\n+ (cd /workspace/vuls2 && go build ./pkg/cmd/db/search)\n\n+ (cd /workspace/vuls2 && go build ./pkg/db/session/internal/boltdb)\n\n+ (cd /workspace/vuls2 && go build ./pkg/db/session/internal/cache)\n\n+ (cd /workspace/vuls2 && go build ./pkg/db/session/internal/rdb)\n\n+ (cd /workspace/vuls2 && go build ./pkg/db/session/internal/redis)\n\n+ (cd /workspace/vuls2 && go build ./pkg/db/session/types)\n\n+ (cd /workspace/vuls2 && go build ./pkg/db/session)\n"
+    }
+  },
+  "editable_repo": "vuls2",
+  "sibling_repo": "vuls-data-update"
+}

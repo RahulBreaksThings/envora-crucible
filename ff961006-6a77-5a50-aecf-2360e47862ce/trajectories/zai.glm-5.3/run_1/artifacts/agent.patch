@@ -1,0 +1,676 @@
+diff -ruN /opt/pristine/workspace/trpc-agent-go/AGENTS.md ./AGENTS.md
+--- /opt/pristine/workspace/trpc-agent-go/AGENTS.md	2026-10-28 19:35:01.000000000 +0000
++++ ./AGENTS.md	2026-10-29 11:16:58.000000000 +0000
+@@ -209,3 +209,20 @@
+   toolchain automatically.
+ - Every new Go file must include the Tencent Apache 2.0 license header from
+   `CONTRIBUTING.md`.
++- The workspace pins `trpc.group/trpc-go/trpc-a2a-go/v2` to an unreleased commit
++  via a `replace` to `../trpc-a2a-go` (read-only reference). Consult that
++  checkout for the exact v2 API (`client.WithProtocolBinding`,
++  `client.WithTenant`, `protocol.AgentInterface`, `server.WithJSONRPCEndpoint`,
++  `taskmanager.OwnerResolver`, `auth.NewAPIKeyAuthProvider`) instead of
++  guessing.
++- The offline environment has `GOPROXY=off` and cannot resolve every dependency
++  of the `examples` and `test` modules (for example `jwx/v2 v2.1.6` and
++  `cloud.google.com/go`), so `go build ./...` inside those modules can fail for
++  reasons unrelated to a change. To type-check example code, temporarily copy it
++  into the root module (all root-module dependencies are cached).
++- Known pre-existing failures in this workspace: `test` module
++  `TestA2AProtocolVersionMatrixE2E/*/v0_client_to_v1_server_without_compatibility`
++  (the pinned trpc-a2a-go rejects version-less v0 requests with "Version not
++  supported" while the test expects "Method not found"), and
++  `evolution`/`internal/skillstage` permission tests when running as root.
++
+diff -ruN /opt/pristine/workspace/trpc-agent-go/agent/a2aagent/v1/a2a_agent.go ./agent/a2aagent/v1/a2a_agent.go
+--- /opt/pristine/workspace/trpc-agent-go/agent/a2aagent/v1/a2a_agent.go	2026-10-28 19:35:01.000000000 +0000
++++ ./agent/a2aagent/v1/a2a_agent.go	2026-10-29 10:33:33.000000000 +0000
+@@ -29,6 +29,7 @@
+ 	"context"
+ 	"errors"
+ 	"fmt"
++	"strconv"
+ 	"strings"
+ 	"time"
+ 
+@@ -110,59 +111,212 @@
+ 
+ 	var agentURL string
+ 	if agent.agentCard != nil {
+-		// v1.0 cards advertise endpoints via supportedInterfaces; the top-level
+-		// URL is deprecated. PrimaryURL prefers the former and falls back.
+-		agentURL = agent.agentCard.PrimaryURL()
+-	} else if agent.agentURL != "" {
+-		agentURL = agent.agentURL
++		// The caller's card is never modified; resolve the endpoint from a copy.
++		card := cloneAgentCard(agent.agentCard)
++		if err := agent.configureFromCard(card, agent.agentURL); err != nil {
++			return nil, err
++		}
++		return agent, nil
++	}
++
++	if agent.agentURL != "" {
++		agentURL = ia2a.NormalizeURL(agent.agentURL)
+ 	} else {
+ 		log.Info("agent card or agent card url not set")
+ 	}
+ 
+-	// Normalize the URL to ensure it has a proper scheme
+-	agentURL = ia2a.NormalizeURL(agentURL)
+-
+-	// Create A2A client first
++	// Create the discovery client and fetch the card from the agent URL.
+ 	a2aClient, err := client.NewA2AClient(agentURL, agent.extraA2AOptions...)
+ 	if err != nil {
+ 		return nil, fmt.Errorf("failed to create A2A client for %s: %w", agentURL, err)
+ 	}
+-	agent.a2aClient = a2aClient
++	agentCard, err := a2aClient.GetAgentCard(context.Background(), "")
++	if err != nil {
++		return nil, fmt.Errorf("failed to fetch agent card from %s: %w", agentURL, err)
++	}
+ 
+-	// If agent card is not set, fetch it using A2A client's GetAgentCard method
+-	if agent.agentCard == nil {
+-		agentCard, err := a2aClient.GetAgentCard(context.Background(), "")
+-		if err != nil {
+-			return nil, fmt.Errorf("failed to fetch agent card from %s: %w", agentURL, err)
+-		}
++	if err := agent.configureFromCard(agentCard, agentURL); err != nil {
++		return nil, err
++	}
++	return agent, nil
++}
+ 
+-		agent.agentCard = agentCard
+-	} else {
+-		card := *agent.agentCard
+-		agent.agentCard = &card
++// configureFromCard resolves the endpoint, protocol binding, and tenant to talk
++// to from the card's primary interface, creates the A2A client for them, and
++// installs the card as the agent's card. fallbackURL is the discovery URL used
++// when the card names no endpoint at all.
++func (r *A2AAgent) configureFromCard(card *server.AgentCard, fallbackURL string) error {
++	selected, err := selectCardInterface(card, fallbackURL)
++	if err != nil {
++		return err
+ 	}
+ 
+-	if agent.name == "" {
+-		agent.name = agent.agentCard.Name
++	endpoint := ia2a.NormalizeURL(selected.url)
++	a2aClient, err := newA2AClient(endpoint, selected.binding, selected.tenant, r.extraA2AOptions)
++	if err != nil {
++		return fmt.Errorf("failed to create A2A client for %s: %w", endpoint, err)
++	}
++
++	r.a2aClient = a2aClient
++	r.agentCard = card
++	if r.name == "" {
++		r.name = card.Name
+ 	}
+-	if agent.description == "" {
+-		agent.description = agent.agentCard.Description
++	if r.description == "" {
++		r.description = card.Description
+ 	}
+-	resolvedURL := agent.agentCard.PrimaryURL()
+-	if resolvedURL == "" {
+-		resolvedURL = agentURL
++	// A signed card is kept exactly as supplied; an unsigned card reports the
++	// resolved URL, as before.
++	if len(card.Signatures) == 0 {
++		card.URL = endpoint
+ 	}
+-	resolvedURL = ia2a.NormalizeURL(resolvedURL)
+-	agent.agentCard.URL = resolvedURL
+-	if resolvedURL != agentURL {
+-		a2aClient, err := client.NewA2AClient(resolvedURL, agent.extraA2AOptions...)
++	return nil
++}
++
++// selectedInterface describes how the client reaches the remote agent.
++type selectedInterface struct {
++	url     string
++	binding string
++	tenant  string
++}
++
++// selectCardInterface returns the card's primary interface: the first listed
++// interface whose protocol binding the client supports (JSON-RPC or HTTP+JSON)
++// and whose declared protocol version is compatible with A2A 1.0. An interface
++// that declares no protocol version is a legacy entry; it is used only when no
++// interface with a compatible declared version qualifies. A card without
++// interfaces keeps working as before: its primary URL is used, and fallbackURL
++// when the card has none.
++func selectCardInterface(card *server.AgentCard, fallbackURL string) (selectedInterface, error) {
++	if len(card.SupportedInterfaces) == 0 {
++		url := card.URL
++		if url == "" {
++			url = fallbackURL
++		}
++		return selectedInterface{url: url}, nil
++	}
++
++	var legacy *server.AgentInterface
++	for i := range card.SupportedInterfaces {
++		iface := &card.SupportedInterfaces[i]
++		if !isSupportedProtocolBinding(iface.ProtocolBinding) {
++			continue
++		}
++		if iface.ProtocolVersion == "" {
++			// Legacy entry: only used when no interface with a compatible
++			// declared version qualifies.
++			if legacy == nil {
++				legacy = iface
++			}
++			continue
++		}
++		if isCompatibleProtocolVersion(iface.ProtocolVersion) {
++			return selectedInterface{
++				url:     iface.URL,
++				binding: iface.ProtocolBinding,
++				tenant:  iface.Tenant,
++			}, nil
++		}
++	}
++	if legacy != nil {
++		return selectedInterface{
++			url:     legacy.URL,
++			binding: legacy.ProtocolBinding,
++			tenant:  legacy.Tenant,
++		}, nil
++	}
++	return selectedInterface{}, fmt.Errorf(
++		"agent card %s has no interface compatible with A2A protocol 1.0",
++		card.Name,
++	)
++}
++
++// isSupportedProtocolBinding reports whether the client can talk the binding.
++func isSupportedProtocolBinding(binding string) bool {
++	return strings.EqualFold(binding, protocol.ProtocolBindingJSONRPC) ||
++		strings.EqualFold(binding, protocol.ProtocolBindingHTTPJSON)
++}
++
++// isCompatibleProtocolVersion reports whether a declared interface protocol
++// version is compatible with the A2A protocol version 1.0 this package speaks.
++// A version is compatible when it is a plain numeric major.minor or
++// major.minor.patch version whose major and minor numbers match 1.0; an empty
++// version counts as compatible.
++func isCompatibleProtocolVersion(version string) bool {
++	if version == "" {
++		return true
++	}
++	parts := strings.Split(version, ".")
++	if len(parts) != 2 && len(parts) != 3 {
++		return false
++	}
++	numbers := make([]int, len(parts))
++	for i, part := range parts {
++		if !isDigits(part) {
++			return false
++		}
++		number, err := strconv.Atoi(part)
+ 		if err != nil {
+-			return nil, fmt.Errorf("failed to create A2A client for %s: %w", resolvedURL, err)
++			return false
+ 		}
+-		agent.a2aClient = a2aClient
++		numbers[i] = number
+ 	}
++	return numbers[0] == 1 && numbers[1] == 0
++}
+ 
+-	return agent, nil
++// isDigits reports whether s is a non-empty string of ASCII digits.
++func isDigits(s string) bool {
++	if s == "" {
++		return false
++	}
++	for _, r := range s {
++		if r < '0' || r > '9' {
++			return false
++		}
++	}
++	return true
++}
++
++// newA2AClient creates the A2A client for endpoint. The binding and tenant read
++// from the agent card are applied first, so client options the caller passes
++// explicitly take precedence over them.
++func newA2AClient(
++	endpoint string,
++	binding string,
++	tenant string,
++	extraOptions []client.Option,
++) (*client.A2AClient, error) {
++	opts := make([]client.Option, 0, len(extraOptions)+2)
++	if binding != "" {
++		opts = append(opts, client.WithProtocolBinding(binding))
++	}
++	if tenant != "" {
++		opts = append(opts, client.WithTenant(tenant))
++	}
++	opts = append(opts, extraOptions...)
++	return client.NewA2AClient(endpoint, opts...)
++}
++
++// cloneAgentCard returns a copy of card that owns its interface list, so the
++// caller's card, including the array that backs its interface list, is never
++// modified.
++func cloneAgentCard(card *server.AgentCard) *server.AgentCard {
++	if card == nil {
++		return nil
++	}
++	clone := *card
++	clone.SupportedInterfaces = cloneInterfaces(card.SupportedInterfaces)
++	clone.AdditionalInterfaces = cloneInterfaces(card.AdditionalInterfaces)
++	return &clone
++}
++
++func cloneInterfaces(interfaces []protocol.AgentInterface) []protocol.AgentInterface {
++	if interfaces == nil {
++		return nil
++	}
++	cloned := make([]protocol.AgentInterface, len(interfaces))
++	copy(cloned, interfaces)
++	return cloned
+ }
+ 
+ // sendErrorEvent sends an error event to the event channel.
+diff -ruN /opt/pristine/workspace/trpc-agent-go/examples/a2aagent/v1/README.md ./examples/a2aagent/v1/README.md
+--- /opt/pristine/workspace/trpc-agent-go/examples/a2aagent/v1/README.md	2026-10-28 19:35:02.000000000 +0000
++++ ./examples/a2aagent/v1/README.md	2026-10-29 10:46:54.000000000 +0000
+@@ -11,7 +11,8 @@
+ the same user and session ID share conversation context even though the default
+ A2A task manager retains Tasks only for the lifetime of each request. Pass
+ `-retain-tasks` to replace it with the memory TaskManager when the A2A task
+-control plane is needed.
++control plane is needed; that mode authenticates callers with an API key and
++scopes retained tasks to the key's user (see below).
+ 
+ ## Prerequisites
+ 
+@@ -72,18 +73,35 @@
+ go run ./a2aagent/v1/server -retain-tasks
+ ```
+ 
+-Then run the direct A2A task client:
++Retained tasks are authenticated and user-scoped. The server refuses to start
++with `-retain-tasks` unless the `A2A_API_KEYS` environment variable maps at least
++one API key to a trusted user ID:
++
++```bash
++export A2A_API_KEYS="alice-key=alice,bob-key=bob"
++go run ./a2aagent/v1/server -retain-tasks
++```
++
++Every request must then carry one of the mapped keys in the `X-API-Key` header.
++The server resolves the caller's user ID from the key and scopes the retained
++tasks to that user, so a caller can only look up, list, cancel, or resubscribe
++its own tasks. **Every request for a retained task must use a key mapped to the
++same user**: a task created with `alice-key` cannot be read with `bob-key`.
++
++Then run the direct A2A task client with the same key:
+ 
+ ```bash
+ cd examples
++export A2A_API_KEY="alice-key"
+ go run ./a2aagent/v1/taskclient \
+   -prompt "Explain the A2A task lifecycle."
+ ```
+ 
+ The task client sends `message/send` with `returnImmediately=true`, receives an
+ immediate Task snapshot, polls it with `tasks/get`, and finally verifies it with
+-`tasks/list`. The memory TaskManager also enables retained lookup, cancellation,
+-and resubscription. Continuation still requires a processor that emits an
++`tasks/list`, sending the key in the `X-API-Key` header on every request. The
++memory TaskManager also enables retained lookup, cancellation, and
++resubscription. Continuation still requires a processor that emits an
+ interrupted state, and push delivery requires additional push configuration.
+ 
+ Session state and A2A Task state remain independent: the Runner's session
+diff -ruN /opt/pristine/workspace/trpc-agent-go/examples/a2aagent/v1/server/main.go ./examples/a2aagent/v1/server/main.go
+--- /opt/pristine/workspace/trpc-agent-go/examples/a2aagent/v1/server/main.go	2026-10-28 19:35:02.000000000 +0000
++++ ./examples/a2aagent/v1/server/main.go	2026-10-29 11:17:46.000000000 +0000
+@@ -12,12 +12,16 @@
+ 
+ import (
+ 	"context"
++	"errors"
+ 	"flag"
+ 	"fmt"
+ 	"log"
+ 	"os"
++	"strings"
+ 	"time"
+ 
++	a2aauth "trpc.group/trpc-go/trpc-a2a-go/v2/auth"
++	a2aprotocolserver "trpc.group/trpc-go/trpc-a2a-go/v2/server"
+ 	"trpc.group/trpc-go/trpc-a2a-go/v2/taskmanager"
+ 	memorytaskmanager "trpc.group/trpc-go/trpc-a2a-go/v2/taskmanager/memory"
+ 	"trpc.group/trpc-go/trpc-agent-go/agent/llmagent"
+@@ -30,6 +34,12 @@
+ 	"trpc.group/trpc-go/trpc-agent-go/tool/function"
+ )
+ 
++// apiKeyHeader is the header that carries the caller's API key when retained
++// tasks are enabled. The server maps each key to the trusted user ID that owns
++// the retained tasks, so a caller can only look up, list, or cancel its own
++// tasks.
++const apiKeyHeader = "X-API-Key"
++
+ var (
+ 	host = flag.String(
+ 		"host",
+@@ -132,11 +142,32 @@
+ 	if *retainTasks {
+ 		// Supplying a builder is the explicit opt-in boundary for retained A2A Tasks.
+ 		taskManagerName = "memory"
+-		serverOptions = append(serverOptions, a2aserver.WithTaskManagerBuilder(func(
+-			processor taskmanager.MessageProcessor,
+-		) (taskmanager.TaskManager, error) {
+-			return memorytaskmanager.NewTaskManager(processor)
+-		}))
++		apiKeys := parseAPIKeys(os.Getenv("A2A_API_KEYS"))
++		if len(apiKeys) == 0 {
++			log.Fatal(
++				"retained tasks require A2A_API_KEYS=\"<api-key>=<user-id>[,<api-key>=<user-id>...]\"",
++			)
++		}
++		// Retained tasks are user-scoped: callers authenticate with an API key
++		// that is mapped to a trusted user ID, and the memory TaskManager scopes
++		// every task to that user. A caller cannot look up, list, cancel, or
++		// resubscribe another user's tasks, because requests without a key
++		// mapped to that user are rejected.
++		serverOptions = append(serverOptions,
++			a2aserver.WithExtraA2AOptions(
++				a2aprotocolserver.WithAuthProvider(
++					a2aauth.NewAPIKeyAuthProvider(apiKeys, apiKeyHeader),
++				),
++			),
++			a2aserver.WithTaskManagerBuilder(func(
++				processor taskmanager.MessageProcessor,
++			) (taskmanager.TaskManager, error) {
++				return memorytaskmanager.NewTaskManager(
++					processor,
++					memorytaskmanager.WithOwnerResolver(retainedTaskOwner),
++				)
++			}),
++		)
+ 	}
+ 
+ 	server, err := a2aserver.New(serverOptions...)
+@@ -154,6 +185,40 @@
+ 	}
+ }
+ 
++// parseAPIKeys reads comma-separated "<api-key>=<user-id>" pairs from the
++// A2A_API_KEYS environment variable and returns the key-to-user mapping.
++// Whitespace around each pair is trimmed; empty entries are ignored.
++func parseAPIKeys(raw string) map[string]string {
++	apiKeys := make(map[string]string)
++	for _, entry := range strings.Split(raw, ",") {
++		entry = strings.TrimSpace(entry)
++		if entry == "" {
++			continue
++		}
++		apiKey, userID, found := strings.Cut(entry, "=")
++		if !found {
++			continue
++		}
++		apiKey = strings.TrimSpace(apiKey)
++		userID = strings.TrimSpace(userID)
++		if apiKey == "" || userID == "" {
++			continue
++		}
++		apiKeys[apiKey] = userID
++	}
++	return apiKeys
++}
++
++// retainedTaskOwner scopes retained tasks to the user the API key was mapped
++// to. Without a valid API key the request never reaches this resolver.
++func retainedTaskOwner(ctx context.Context) (string, error) {
++	userID, ok := a2aserver.UserIDFromContext(ctx)
++	if !ok || userID == "" {
++		return "", errors.New("request is not authenticated with an API key")
++	}
++	return userID, nil
++}
++
+ type currentTimeArgs struct {
+ 	Timezone string `json:"timezone" jsonschema:"description=IANA timezone such as Asia/Shanghai; empty means local time"`
+ }
+diff -ruN /opt/pristine/workspace/trpc-agent-go/examples/a2aagent/v1/taskclient/main.go ./examples/a2aagent/v1/taskclient/main.go
+--- /opt/pristine/workspace/trpc-agent-go/examples/a2aagent/v1/taskclient/main.go	2026-10-28 19:35:02.000000000 +0000
++++ ./examples/a2aagent/v1/taskclient/main.go	2026-10-29 10:46:39.000000000 +0000
+@@ -15,6 +15,7 @@
+ 	"flag"
+ 	"fmt"
+ 	"log"
++	"os"
+ 	"strings"
+ 	"time"
+ 
+@@ -22,7 +23,7 @@
+ 	"trpc.group/trpc-go/trpc-a2a-go/v2/protocol"
+ )
+ 
+-const defaultUserID = "example-user"
++const apiKeyHeader = "X-API-Key"
+ 
+ var (
+ 	serverURL = flag.String(
+@@ -30,6 +31,11 @@
+ 		"http://127.0.0.1:8888",
+ 		"A2A server URL",
+ 	)
++	apiKey = flag.String(
++		"api-key",
++		os.Getenv("A2A_API_KEY"),
++		"API key sent in the "+apiKeyHeader+" header (default: A2A_API_KEY env var)",
++	)
+ 	prompt = flag.String(
+ 		"prompt",
+ 		"Explain why retained A2A tasks are useful.",
+@@ -60,6 +66,12 @@
+ 	if *timeout <= 0 {
+ 		log.Fatal("timeout must be greater than zero")
+ 	}
++	if *apiKey == "" {
++		log.Fatal(
++			"an API key is required: pass -api-key or set A2A_API_KEY to a key " +
++				"the server maps with A2A_API_KEYS",
++		)
++	}
+ 
+ 	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
+ 	defer cancel()
+@@ -87,10 +99,13 @@
+ 				ReturnImmediately: &returnImmediately,
+ 			},
+ 		},
+-		client.WithRequestHeader("X-User-ID", defaultUserID),
++		client.WithRequestHeader(apiKeyHeader, *apiKey),
+ 	)
+ 	if err != nil {
+-		log.Fatalf("send message (start the server with -retain-tasks): %v", err)
++		log.Fatalf(
++			"send message (start the server with -retain-tasks and a valid API key): %v",
++			err,
++		)
+ 	}
+ 	if response == nil {
+ 		log.Fatal("server returned an empty response")
+@@ -114,7 +129,7 @@
+ 	tasks, err := a2aClient.ListTasks(
+ 		ctx,
+ 		protocol.ListTasksParams{ContextID: ctxID},
+-		client.WithRequestHeader("X-User-ID", defaultUserID),
++		client.WithRequestHeader(apiKeyHeader, *apiKey),
+ 	)
+ 	if err != nil {
+ 		log.Fatalf("list tasks: %v", err)
+@@ -135,7 +150,7 @@
+ 		stored, err := a2aClient.GetTasks(
+ 			ctx,
+ 			protocol.TaskQueryParams{ID: task.ID},
+-			client.WithRequestHeader("X-User-ID", defaultUserID),
++			client.WithRequestHeader(apiKeyHeader, *apiKey),
+ 		)
+ 		if err != nil {
+ 			return nil, err
+diff -ruN /opt/pristine/workspace/trpc-agent-go/server/a2a/v1/agent_card.go ./server/a2a/v1/agent_card.go
+--- /opt/pristine/workspace/trpc-agent-go/server/a2a/v1/agent_card.go	2026-10-28 19:35:03.000000000 +0000
++++ ./server/a2a/v1/agent_card.go	2026-10-29 11:10:26.000000000 +0000
+@@ -14,6 +14,8 @@
+ 	"errors"
+ 	"fmt"
+ 	"net/http"
++	"reflect"
++	"strings"
+ 
+ 	"trpc.group/trpc-go/trpc-a2a-go/v2/protocol"
+ 	a2aprotocolserver "trpc.group/trpc-go/trpc-a2a-go/v2/server"
+@@ -21,6 +23,93 @@
+ 	"trpc.group/trpc-go/trpc-agent-go/tool"
+ )
+ 
++// errSignedCardNeedsNormalization is returned when a signed AgentCard would be
++// changed by the normalization the server applies to its own serving copy. The
++// served card would no longer match the card the caller signed.
++var errSignedCardNeedsNormalization = errors.New(
++	"signed agent card requires normalization; " +
++		"provide a card signed with the final served URL",
++)
++
++// normalizeJSONRPCEndpoint returns the JSON-RPC endpoint URL a card for host
++// advertises: the URL normalized the way the package normalizes hosts, with a
++// trailing slash appended to any path that does not already end in one (an
++// empty path included). The path is kept exactly as written, so an escaped
++// path stays escaped, and any query string is preserved.
++//
++// trpc-a2a-go mounts the JSON-RPC handler at basePath + "/" for a non-root base
++// path and at "/" for the root, so the endpoint always ends in "/".
++func normalizeJSONRPCEndpoint(host string) string {
++	endpoint := ia2a.NormalizeURL(host)
++	if endpoint == "" {
++		return ""
++	}
++	prefix := endpoint
++	suffix := ""
++	if idx := strings.IndexAny(endpoint, "?#"); idx >= 0 {
++		prefix, suffix = endpoint[:idx], endpoint[idx:]
++	}
++	if !strings.HasSuffix(prefix, "/") {
++		prefix += "/"
++	}
++	return prefix + suffix
++}
++
++// normalizeAgentCardForServing returns the server's own copy of card, ready to
++// be served: it derives a v1.0 conformant SupportedInterfaces list from the
++// deprecated URL/PreferredTransport/AdditionalInterfaces fields when absent,
++// and makes the card advertise the exact JSON-RPC endpoint the server mounts
++// (see normalizeJSONRPCEndpoint). The caller's card, including the array that
++// backs its interface list, is never modified.
++//
++// changed reports whether the serving copy differs from card.
++func normalizeAgentCardForServing(card a2aprotocolserver.AgentCard) (
++	a2aprotocolserver.AgentCard,
++	bool,
++) {
++	serving := card
++	if serving.URL != "" {
++		serving.URL = normalizeJSONRPCEndpoint(serving.URL)
++	}
++	if len(serving.SupportedInterfaces) == 0 {
++		if serving.URL == "" {
++			return serving, false
++		}
++		serving.SupportedInterfaces = deriveSupportedInterfaces(serving)
++	} else {
++		// Copy the slice so normalization never writes through the caller's
++		// backing array.
++		serving.SupportedInterfaces = append(
++			[]a2aprotocolserver.AgentInterface(nil),
++			serving.SupportedInterfaces...,
++		)
++	}
++	for i := range serving.SupportedInterfaces {
++		iface := &serving.SupportedInterfaces[i]
++		if !strings.EqualFold(iface.ProtocolBinding, protocol.ProtocolBindingJSONRPC) {
++			continue
++		}
++		iface.URL = normalizeJSONRPCEndpoint(iface.URL)
++	}
++	return serving, !reflect.DeepEqual(card, serving)
++}
++
++// deriveSupportedInterfaces builds the v1.0 interface list of a card that only
++// carries the deprecated v0.x fields. The derived primary interface advertises
++// the protocol version this build speaks.
++func deriveSupportedInterfaces(card a2aprotocolserver.AgentCard) []a2aprotocolserver.AgentInterface {
++	binding := protocol.ProtocolBindingJSONRPC
++	if card.PreferredTransport != nil && *card.PreferredTransport != "" {
++		binding = *card.PreferredTransport
++	}
++	interfaces := []a2aprotocolserver.AgentInterface{{
++		URL:             card.URL,
++		ProtocolBinding: binding,
++		ProtocolVersion: protocol.ProtocolVersionV1,
++	}}
++	return append(interfaces, card.AdditionalInterfaces...)
++}
++
+ const agentCardContentType = "application/json; charset=utf-8"
+ 
+ // AgentCardOption configures optional parameters for NewAgentCard.
+@@ -67,7 +156,11 @@
+ 		opt(o)
+ 	}
+ 
+-	url := ia2a.NormalizeURL(host)
++	// Advertise the exact JSON-RPC endpoint the server mounts for this host:
++	// trpc-a2a-go serves JSON-RPC at basePath + "/" for a non-root base path
++	// and at "/" for the root, so a path without a trailing slash would make
++	// clients POST to a URL that redirects (turning the POST into a GET).
++	url := normalizeJSONRPCEndpoint(host)
+ 	skills := buildSkillsFromCardTools(o.tools, name, description)
+ 
+ 	return a2aprotocolserver.AgentCard{
+diff -ruN /opt/pristine/workspace/trpc-agent-go/server/a2a/v1/server.go ./server/a2a/v1/server.go
+--- /opt/pristine/workspace/trpc-agent-go/server/a2a/v1/server.go	2026-10-28 19:35:03.000000000 +0000
++++ ./server/a2a/v1/server.go	2026-10-29 10:32:29.000000000 +0000
+@@ -131,7 +131,13 @@
+ }
+ 
+ func buildA2AServer(options *options) (*a2a.A2AServer, error) {
+-	agentCard := *options.agentCard
++	// Normalize the card on the server's own copy; the caller's card is never
++	// modified. A signed card that this normalization would change is rejected,
++	// because the served card would no longer match the card the caller signed.
++	agentCard, changed := normalizeAgentCardForServing(*options.agentCard)
++	if changed && len(agentCard.Signatures) > 0 {
++		return nil, errSignedCardNeedsNormalization
++	}
+ 	if agentCard.Name == "" {
+ 		return nil, errors.New("agent card name is required")
+ 	}
+@@ -169,9 +175,10 @@
+ 		userIDHeader = serverUserIDHeader
+ 	}
+ 
+-	// Extract base path from agent card URL for request routing.
+-	// If the URL contains a path component (e.g., "http://example.com/api/v1"),
+-	// it will be extracted and used as the base path for routing incoming requests.
++	// Mount the JSON-RPC handler at the path of the card's primary URL (the root
++	// when there is none), so the advertised and the mounted endpoint agree.
++	// Options passed with WithExtraA2AOptions (e.g. a2a.WithJSONRPCEndpoint) are
++	// applied after these and can still configure the endpoint explicitly.
+ 	basePath := extractBasePath(ia2a.NormalizeURL(agentCard.PrimaryURL()))
+ 
+ 	opts := []a2a.Option{

@@ -1,0 +1,174 @@
+schema_version = "1.4"
+
+[task]
+name = "ethara/envora-vertx-grpc-eventbus-flow-control"
+project_id = "Envora-001"
+version = "1.0.0"
+
+[metadata]
+uuid = "4f85f0a6-7613-5b96-b64c-c32795e72a27"
+difficulty = "expert"
+authors = [
+    { name = "pankaj.rathore@ethara.ai" },
+    { name = "rahul.yadav@ethara.ai" },
+]
+tags = [
+  "crossrepo",
+  "java",
+  "source-level",
+  "eclipse-vertx",
+  "vert.x",
+  "read-across-edit-one",
+]
+supported_platforms = [
+  "linux/amd64",
+  "linux/arm64",
+]
+
+[metadata.provenance]
+target_repo = "eclipse-vertx/vertx-grpc"
+external_repo = "eclipse-vertx/vert.x"
+base_commit = "43bd068a30f9de4ac766127100c659c1ede0eef9"
+pr_url = "https://github.com/eclipse-vertx/vertx-grpc/pull/299"
+
+[[repos]]
+name = "vert.x"
+url = "https://github.com/eclipse-vertx/vert.x.git"
+commit = "d3c32fde9e7f65308bcede1feb5b0d84e7173ba2"
+path = "/workspace/vert.x"
+editable_install = false
+install_order = 0
+sanitize_history = true
+
+[[repos]]
+name = "vertx-grpc"
+url = "https://github.com/eclipse-vertx/vertx-grpc.git"
+commit = "43bd068a30f9de4ac766127100c659c1ede0eef9"
+path = "/workspace/vertx-grpc"
+editable_install = true
+install_order = 1
+sanitize_history = true
+
+[environment]
+force_build = true
+docker_image = "426628337772.dkr.ecr.ap-south-1.amazonaws.com/envora:4f85f0a6-env@sha256:bf2aa8583644e61b8364b33cbb7714080afbe1e155666c57d2cd343b3d34e124"
+resolved_image_digest = "sha256:bf2aa8583644e61b8364b33cbb7714080afbe1e155666c57d2cd343b3d34e124"
+cpus = 4
+memory_mb = 8192
+storage_mb = 20480
+environment_form = "environment/Dockerfile"
+network_mode = "public"
+build_timeout_sec = 3600.0
+
+[agent]
+timeout_sec = 10800.0
+turn_budget = 600
+max_turns = 600
+network_mode = "allowlist"
+allowed_hosts = [ "192.168.64.1",]
+
+[verifier]
+timeout_sec = 2700.0
+environment_mode = "separate"
+network_mode = "allowlist"
+allowed_hosts = [ "api.anthropic.com", "api.openai.com",]
+
+[[verifier.collect]]
+command = "tar -C / -czf /tmp/agent_workspace.tgz --exclude=*/target workspace"
+service = "main"
+timeout_sec = 600.0
+
+[[artifacts]]
+source = "/tmp/agent_workspace.tgz"
+destination = "agent_workspace.tgz"
+
+[[artifacts]]
+source = "/logs/agent/trajectory.json"
+destination = "trajectory.json"
+
+[verifier.environment]
+force_build = true
+docker_image = "426628337772.dkr.ecr.ap-south-1.amazonaws.com/envora:4f85f0a6-verifier-ctxfix@sha256:ead9960367f6b48a1a65edd44f5b813f8203b8ca59e8c511101549685a833675"
+resolved_image_digest = "sha256:ead9960367f6b48a1a65edd44f5b813f8203b8ca59e8c511101549685a833675"
+network_mode = "allowlist"
+allowed_hosts = [ "api.anthropic.com", "api.openai.com",]
+build_timeout_sec = 3600.0
+os = "linux"
+cpus = 4
+memory_mb = 8192
+storage_mb = 20480
+
+[verifier.env]
+ANTHROPIC_API_KEY = "${ANTHROPIC_API_KEY:-}"
+ANTHROPIC_BASE_URL = "${ANTHROPIC_BASE_URL:-}"
+OPENAI_API_KEY = "${OPENAI_API_KEY:-}"
+OPENAI_BASE_URL = "${OPENAI_BASE_URL:-}"
+REWARDKIT_JUDGE = "${REWARDKIT_JUDGE:-}"
+REWARDKIT_REASONING_EFFORT = "${REWARDKIT_REASONING_EFFORT:-}"
+CLAUDE_CODE_OAUTH_TOKEN = "${CLAUDE_CODE_OAUTH_TOKEN:-}"
+
+[verifier.site_runtime]
+version = "3.1.0"
+capabilities = []
+
+[verifier.f2p_p2p]
+per_repo = true
+
+[[verifier.f2p_p2p.repo_tests]]
+repo = "vertx-grpc"
+test_patch = "tests/outcome/test.patch"
+f2p_tests = [
+  "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcContestTest.java::testEventLoopUnary",
+  "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcContestTest.java::testEventLoopBidi",
+  "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcContestTest.java::testWorkerUnary",
+  "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcContestTest.java::testWorkerBidi",
+  "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcStreamingTest.java::testQueuedWriteCompletesOnDrain",
+]
+p2p_tests = [
+  "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcServerTest.java::testUnimplementedMethod",
+  "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcStreamingTest.java::testServerStreaming",
+  "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcStreamingTest.java::testClientStreaming",
+  "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcStreamingTest.java::testBidi",
+  "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcStreamingTest.java::testBidiJson",
+  "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcStreamingTest.java::testResponseHeaders",
+  "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcStreamingTest.java::testServerStreamingManyMessages",
+  "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcStreamingTest.java::testConcurrentStreaming",
+  "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcStreamingTest.java::testServerStreamingBackpressure",
+  "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcStreamingTest.java::testBidiInterleavedBackpressure",
+  "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcStreamingTest.java::testCancelMidStream",
+  "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcStreamingTest.java::testMultiplexAcrossClients",
+  "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcStreamingTest.java::testServerCloseTerminatesStream",
+  "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcStreamingTest.java::testClientWriteFailureFailsStream",
+  "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcStreamingTest.java::testServerWriteFailureFailsStream",
+  "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcStreamingTest.java::testServerEndCompletesWhenTrailersAreSent",
+  "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcStreamingTest.java::testServerEndFailsWhenTrailersCannotBeWritten",
+  "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcStreamingTest.java::testLivenessIsOnByDefault",
+  "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcStreamingTest.java::testServerGivesUpPeerThatNeverAdvertisedAPingTimeout",
+  "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcStreamingTest.java::testClientGivesStreamUpWhenServerStopsAcking",
+  "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcStreamingTest.java::testPingKeepsIdleStreamAlive",
+  "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcStreamingTest.java::testServerGivesStreamUpWhenClientStopsPinging",
+  "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcStreamingTest.java::testBothSidesGiveTheStreamUpAtTheSameDeadline",
+  "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcStreamingTest.java::testCongestionShorterThanTheTimeoutKeepsTheStream",
+  "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcStreamingTest.java::testPingIsSentPerPeerNotPerStream",
+  "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcStreamingTest.java::testNoHeadOfLineBlocking",
+  "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcStreamingTest.java::testInitialFailureSurfacesError",
+  "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcStreamingTest.java::testMalformedHandshakeReplyFailsFast",
+  "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcStreamingTest.java::testInvalidWireFormatIsRejected",
+  "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcStreamingTest.java::testJsonWireFormatEncodesFramesAsJson",
+  "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcStreamingTest.java::testClientDefaultWireFormatAppliesWithoutOverride",
+  "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcStreamingTest.java::testUnsupportedWireFormatRejected",
+  "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcClientTest.java::testConsumerFailureGrpcStatusCodeMapping",
+  "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcClientTest.java::testConsumerFailureUnmappedCode",
+  "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcClientTest.java::testDeadlineExceeded",
+  "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcClientTest.java::testNoHandler",
+  "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcClientTest.java::testRequestHeaders",
+  "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcClientTest.java::testRequestReplyJson",
+  "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcClientTest.java::testRequestReplyProtobuf",
+  "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcClientTest.java::testRequestReplyWithDelay",
+  "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcServerTest.java::testHandlerFailure",
+  "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcServerTest.java::testHandlerThrows",
+  "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcServerTest.java::testHeaders",
+  "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcServerTest.java::testRequestReplyJson",
+  "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcServerTest.java::testRequestReplyProtobuf",
+  "vertx-grpc-eventbus/src/test/java/io/vertx/tests/eventbus/EventBusGrpcServerTest.java::testServerClose",
+]

@@ -1,0 +1,37 @@
+{
+  "reward_authority": "process",
+  "process": {
+    "judge": {
+      "rewardkit_reward": 48.0
+    },
+    "test_output": {
+      "status": "scored",
+      "score": 1.0,
+      "earned_weight": 17.0,
+      "total_weight": 17.0,
+      "priced_total": 7,
+      "priced_answered": 7,
+      "passed": [
+        "test_s1_sync_client",
+        "test_s2_untouched",
+        "test_s3_build",
+        "test_s4_vet",
+        "test_s5_gofmt",
+        "test_s6_sibling_first",
+        "test_s7_tests_ran",
+        "test_the_site_table_matches_the_rubric",
+        "test_every_site_check_is_priced_in_test_weights"
+      ],
+      "failed": [],
+      "skipped": [],
+      "errored": []
+    },
+    "build": {
+      "build_ok": 1,
+      "build_scope": "declared packages: ./internal/audit ./test/proxye2e ./analyzer ./analyzer/malysiscache ./cmd/cloud ./cmd/proxy ./cmd/sandbox ./cmd/setup ./config ./internal/alias ./internal/analytics ./internal/doctor ./internal/editor ./internal/eventlog ./internal/flows ./internal/fsutil ./internal/proc ./internal/proxyserver ./internal/pty ./internal/registryurl ./internal/runner ./internal/shellwords ./internal/shim ./internal/ui ./packagemanager ./proxy/certmanager ./proxy ./proxy/interceptors ./sandbox ./sandbox/executor ./sandbox/platform ./sandbox/util ./test/acceptance ./test/acceptance/report ./truststore",
+      "build_log_tail": "+ (cd /workspace/pmg && go build ./internal/fsutil)\n\n+ (cd /workspace/pmg && go build ./internal/proc)\n\n+ (cd /workspace/pmg && go build ./internal/proxyserver)\n\n+ (cd /workspace/pmg && go build ./internal/pty)\n\n+ (cd /workspace/pmg && go build ./internal/registryurl)\n\n+ (cd /workspace/pmg && go build ./internal/runner)\n\n+ (cd /workspace/pmg && go build ./internal/shellwords)\n\n+ (cd /workspace/pmg && go build ./internal/shim)\n\n+ (cd /workspace/pmg && go build ./internal/ui)\n\n+ (cd /workspace/pmg && go build ./packagemanager)\n\n+ (cd /workspace/pmg && go build ./proxy/certmanager)\n\n+ (cd /workspace/pmg && go build ./proxy)\n\n+ (cd /workspace/pmg && go build ./proxy/interceptors)\n\n+ (cd /workspace/pmg && go build ./sandbox)\n\n+ (cd /workspace/pmg && go build ./sandbox/executor)\n\n+ (cd /workspace/pmg && go build ./sandbox/platform)\n\n+ (cd /workspace/pmg && go build ./sandbox/util)\n\n+ (cd /workspace/pmg && go build ./test/acceptance)\n\n+ (cd /workspace/pmg && go build ./test/acceptance/report)\n\n+ (cd /workspace/pmg && go build ./truststore)\n"
+    }
+  },
+  "editable_repo": "pmg",
+  "sibling_repo": "dry"
+}

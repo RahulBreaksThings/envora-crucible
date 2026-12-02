@@ -1,0 +1,15 @@
+{
+  "model": "zai.glm-5.3",
+  "runs": 1,
+  "average_combined_score": 0.0,
+  "average_outcome_percentage": 0.0,
+  "average_process_percentage": 55.84,
+  "per_run": [
+    {
+      "run_index": 1,
+      "outcome_percentage": 0.0,
+      "process_percentage": 55.84,
+      "combined_score": 0.0
+    }
+  ]
+}

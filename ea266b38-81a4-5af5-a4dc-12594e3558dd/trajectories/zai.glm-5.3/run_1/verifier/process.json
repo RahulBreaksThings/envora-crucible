@@ -1,0 +1,36 @@
+{
+  "reward_authority": "process",
+  "process": {
+    "judge": {
+      "rewardkit_reward": 32.0
+    },
+    "test_output": {
+      "status": "scored",
+      "score": 0.5454545454545454,
+      "earned_weight": 6.0,
+      "total_weight": 11.0,
+      "priced_total": 5,
+      "priced_answered": 5,
+      "passed": [
+        "test_s1_release_note",
+        "test_s3_lint",
+        "test_s4_format",
+        "test_s5_tests_ran",
+        "test_the_site_table_matches_the_rubric",
+        "test_every_site_check_is_priced_in_test_weights"
+      ],
+      "failed": [
+        "test_s2_untouched"
+      ],
+      "skipped": [],
+      "errored": []
+    },
+    "build": {
+      "build_ok": null,
+      "build_scope": "skipped: TASK_LANG=python",
+      "build_log_tail": ""
+    }
+  },
+  "editable_repo": "ctrl_bps_htcondor",
+  "sibling_repo": "ctrl_bps"
+}

@@ -1,0 +1,335 @@
+schema_version = "1.4"
+
+[task]
+name = "ethara/envora-ctrl-bps-htcondor-submit-jobs"
+project_id = "Envora-001"
+version = "1.0.0"
+
+[metadata]
+uuid = "ea266b38-81a4-5af5-a4dc-12594e3558dd"
+difficulty = "expert"
+authors = [
+    { name = "yug.patidar@ethara.ai" },
+    { name = "rahul.yadav@ethara.ai" },
+]
+tags = [
+  "crossrepo",
+  "python",
+  "source-level",
+  "lsst",
+  "ctrl_bps",
+  "read-across-edit-one",
+]
+supported_platforms = [
+  "linux/amd64",
+  "linux/arm64",
+]
+
+[metadata.provenance]
+target_repo = "lsst/ctrl_bps_htcondor"
+external_repo = "lsst/ctrl_bps"
+base_commit = "034e77108caa2161aa3c9c47daadb3b91d7f9223"
+pr_url = "https://github.com/lsst/ctrl_bps_htcondor/pull/83"
+
+[[repos]]
+name = "ctrl_bps"
+url = "https://github.com/lsst/ctrl_bps.git"
+commit = "b0742c23eba591d59de6df520c145e2abef2afc1"
+path = "/workspace/ctrl_bps"
+editable_install = false
+install_order = 0
+sanitize_history = true
+
+[[repos]]
+name = "ctrl_bps_htcondor"
+url = "https://github.com/lsst/ctrl_bps_htcondor.git"
+commit = "034e77108caa2161aa3c9c47daadb3b91d7f9223"
+path = "/workspace/ctrl_bps_htcondor"
+editable_install = true
+install_order = 1
+sanitize_history = true
+
+[environment]
+docker_image = "426628337772.dkr.ecr.ap-south-1.amazonaws.com/envora:ea266b38-env@sha256:f9d9f9d92aa3686c48bbe8fc1e551d3cb437435774b24b704655eb2f363a36c8"
+resolved_image_digest = "sha256:f9d9f9d92aa3686c48bbe8fc1e551d3cb437435774b24b704655eb2f363a36c8"
+cpus = 4
+memory_mb = 8192
+storage_mb = 20480
+environment_form = "environment/Dockerfile"
+network_mode = "public"
+build_timeout_sec = 3600.0
+
+[agent]
+timeout_sec = 21600.0
+turn_budget = 600
+max_turns = 600
+network_mode = "allowlist"
+allowed_hosts = [ "192.168.64.1",]
+
+[verifier]
+timeout_sec = 2700.0
+environment_mode = "separate"
+network_mode = "allowlist"
+allowed_hosts = [ "api.anthropic.com", "api.openai.com",]
+
+[[verifier.collect]]
+command = "tar -C / -czf /tmp/agent_workspace.tgz --exclude=__pycache__ --exclude=.pytest_cache --exclude=.mypy_cache --exclude=.ruff_cache --exclude=.venv workspace"
+service = "main"
+timeout_sec = 600.0
+
+[[artifacts]]
+source = "/tmp/agent_workspace.tgz"
+destination = "agent_workspace.tgz"
+
+[[artifacts]]
+source = "/logs/agent/trajectory.json"
+destination = "trajectory.json"
+
+[verifier.environment]
+docker_image = "426628337772.dkr.ecr.ap-south-1.amazonaws.com/envora:ea266b38-verifier@sha256:707cbff3f172d42b7fcc4891945cb4a59fb53497b906768976d289f5c83ae485"
+resolved_image_digest = "sha256:707cbff3f172d42b7fcc4891945cb4a59fb53497b906768976d289f5c83ae485"
+network_mode = "allowlist"
+allowed_hosts = [ "api.anthropic.com", "api.openai.com",]
+build_timeout_sec = 3600.0
+os = "linux"
+cpus = 4
+memory_mb = 8192
+storage_mb = 20480
+
+[verifier.env]
+ANTHROPIC_API_KEY = "${ANTHROPIC_API_KEY:-}"
+ANTHROPIC_BASE_URL = "${ANTHROPIC_BASE_URL:-}"
+OPENAI_API_KEY = "${OPENAI_API_KEY:-}"
+OPENAI_BASE_URL = "${OPENAI_BASE_URL:-}"
+REWARDKIT_JUDGE = "${REWARDKIT_JUDGE:-}"
+REWARDKIT_REASONING_EFFORT = "${REWARDKIT_REASONING_EFFORT:-}"
+CLAUDE_CODE_OAUTH_TOKEN = "${CLAUDE_CODE_OAUTH_TOKEN:-}"
+
+[verifier.site_runtime]
+version = "3.1.0"
+capabilities = []
+
+[verifier.f2p_p2p]
+per_repo = true
+
+[[verifier.f2p_p2p.repo_tests]]
+repo = "ctrl_bps_htcondor"
+test_patch = "tests/outcome/test.patch"
+f2p_tests = [
+  "tests/test_common_utils.py::WmsIdToClusterTestCase::testPath",
+  "tests/test_htcondor_service.py::RestartTestCase::testNoCondorSub",
+  "tests/test_htcondor_service.py::RestartTestCase::testSubmitInfoUnavailable",
+  "tests/test_htcondor_service.py::RestartTestCase::testSuccess",
+  "tests/test_htcondor_service.py::RunSubmissionChecksTestCase::testAllPresent",
+  "tests/test_htcondor_service.py::RunSubmissionChecksTestCase::testBpsMakeCommandMissing",
+  "tests/test_htcondor_service.py::RunSubmissionChecksTestCase::testBpsMakeCommandTrue",
+  "tests/test_htcondor_service.py::RunSubmissionChecksTestCase::testMissingLsstVersion",
+  "tests/test_htcondor_service.py::RunSubmissionChecksTestCase::testMissingPayloadCommand",
+  "tests/test_htcondor_service.py::RunSubmissionChecksTestCase::testMissingSetupEnv",
+  "tests/test_htcondor_service.py::RunSubmissionChecksTestCase::testPayloadCommandWithoutSetupEnv",
+  "tests/test_htcondor_service.py::RunSubmissionChecksTestCase::testSetupEnvWithoutLsstVersion",
+  "tests/test_htcondor_workflow.py::HTCondorWorkflowTestCase::testAddToParentWorkflow",
+  "tests/test_lssthtc.py::HtcDagTestCase::testWriteEdgesAndSpecialJobs",
+  "tests/test_lssthtc.py::HtcDagTestCase::testWriteWithDagConfig",
+  "tests/test_lssthtc.py::HtcDagTestCase::testWriteWithoutDagConfig",
+  "tests/test_lssthtc.py::HtcWriteCondorFileTestCase::testSuccess",
+  "tests/test_lssthtc.py::ReadDagInfoTestCase::testPermissionError",
+  "tests/test_lssthtc.py::ReadDagInfoTestCase::testSuccess",
+  "tests/test_lssthtc.py::WriteDagInfoTestCase::testWrite",
+  "tests/test_prepare_utils.py::CreatePeriodicReleaseExprTestCase::testJustMemoryReleaseExpr",
+  "tests/test_prepare_utils.py::CreatePeriodicReleaseExprTestCase::testJustUserReleaseExpr",
+  "tests/test_prepare_utils.py::CreatePeriodicReleaseExprTestCase::testJustUserReleaseExprMultiplierNone",
+  "tests/test_prepare_utils.py::CreatePeriodicReleaseExprTestCase::testMemoryAndUserReleaseExpr",
+  "tests/test_prepare_utils.py::GatherLabelValuesTestCase::testBpsMakeCommandFalse",
+  "tests/test_prepare_utils.py::GatherLabelValuesTestCase::testClusterLabel",
+  "tests/test_prepare_utils.py::GatherLabelValuesTestCase::testFinalJob",
+  "tests/test_prepare_utils.py::GatherLabelValuesTestCase::testGlobalNodeset",
+  "tests/test_prepare_utils.py::GatherLabelValuesTestCase::testNoOverwriteSpecified",
+  "tests/test_prepare_utils.py::GatherLabelValuesTestCase::testNoSection",
+  "tests/test_prepare_utils.py::GatherLabelValuesTestCase::testPipetaskLabel",
+  "tests/test_prepare_utils.py::GatherLabelValuesTestCase::testSiteNodeset",
+  "tests/test_prepare_utils.py::GenericWorkflowToHTCondorDAG::testLazyWorkflow",
+  "tests/test_prepare_utils.py::GenericWorkflowToHTCondorDAG::testRegularWorkflow",
+  "tests/test_prepare_utils.py::TranslateCommandLineTestCase::testEnvironment",
+  "tests/test_prepare_utils.py::TranslateCommandLineTestCase::testMakeCommandArguments",
+  "tests/test_prepare_utils.py::TranslateCommandLineTestCase::testMakeCommandBasic",
+  "tests/test_prepare_utils.py::TranslateCommandLineTestCase::testMakeCommandExecutableEnvVar",
+  "tests/test_prepare_utils.py::TranslateCommandLineTestCase::testMakeCommandTransferExecutable",
+  "tests/test_prepare_utils.py::TranslateCommandLineTestCase::testPayloadCommandBasic",
+  "tests/test_prepare_utils.py::TranslateCommandLineTestCase::testPayloadCommandExecutableEnvVar",
+  "tests/test_prepare_utils.py::TranslateCommandLineTestCase::testPayloadCommandStripsNewlines",
+  "tests/test_prepare_utils.py::TranslateCommandLineTestCase::testPayloadCommandTransferExecutable",
+  "tests/test_prepare_utils.py::TranslateJobCmdsTestCase::testEnvironmentWithEnvVars",
+  "tests/test_prepare_utils.py::TranslateJobCmdsTestCase::testPeriodicRelease",
+  "tests/test_prepare_utils.py::UpdateJobSummaryTestCase::testLazyMapping",
+  "tests/test_prepare_utils.py::UpdateJobSummaryTestCase::testNoEntryLazyMapping",
+  "tests/test_prepare_utils.py::UpdateJobSummaryTestCase::testNoLazyMapping",
+]
+p2p_tests = [
+  "tests/test_common_utils.py::HtcNodeStatusToWmsStateTestCase::testDeletedJob",
+  "tests/test_common_utils.py::HtcNodeStatusToWmsStateTestCase::testDone",
+  "tests/test_common_utils.py::HtcNodeStatusToWmsStateTestCase::testErrorDagmanFailure",
+  "tests/test_common_utils.py::HtcNodeStatusToWmsStateTestCase::testErrorDagmanSuccess",
+  "tests/test_common_utils.py::HtcNodeStatusToWmsStateTestCase::testFutile",
+  "tests/test_common_utils.py::HtcNodeStatusToWmsStateTestCase::testNotReady",
+  "tests/test_common_utils.py::HtcNodeStatusToWmsStateTestCase::testPostrun",
+  "tests/test_common_utils.py::HtcNodeStatusToWmsStateTestCase::testPrerun",
+  "tests/test_common_utils.py::HtcNodeStatusToWmsStateTestCase::testReady",
+  "tests/test_common_utils.py::HtcNodeStatusToWmsStateTestCase::testSubmittedHeld",
+  "tests/test_common_utils.py::HtcNodeStatusToWmsStateTestCase::testSubmittedPending",
+  "tests/test_common_utils.py::HtcNodeStatusToWmsStateTestCase::testSubmittedRunning",
+  "tests/test_common_utils.py::HtcStatusToWmsStateTestCase::testJobStatus",
+  "tests/test_common_utils.py::HtcStatusToWmsStateTestCase::testNeitherStatus",
+  "tests/test_common_utils.py::HtcStatusToWmsStateTestCase::testNodeStatus",
+  "tests/test_common_utils.py::HtcStatusToWmsStateTestCase::testRetrySuccess",
+  "tests/test_common_utils.py::WmsIdToDirTestCase::testAbsPathId",
+  "tests/test_common_utils.py::WmsIdToDirTestCase::testInvalidIdType",
+  "tests/test_common_utils.py::WmsIdToDirTestCase::testRelPathId",
+  "tests/test_common_utils.py::WmsIdTypeTestCase::testGlobalId",
+  "tests/test_common_utils.py::WmsIdTypeTestCase::testIntId",
+  "tests/test_common_utils.py::WmsIdTypeTestCase::testPathId",
+  "tests/test_common_utils.py::WmsIdTypeTestCase::testUnknownType",
+  "tests/test_htcondor_service.py::HTCondorServiceTestCase::testDefaults",
+  "tests/test_htcondor_service.py::HTCondorServiceTestCase::testDefaultsPath",
+  "tests/test_htcondor_service.py::HTCondorServiceTestCase::testGetStatusGlobal",
+  "tests/test_htcondor_service.py::HTCondorServiceTestCase::testGetStatusLocal",
+  "tests/test_htcondor_service.py::HTCondorServiceTestCase::testGetStatusPath",
+  "tests/test_htcondor_service.py::HTCondorServiceTestCase::testGetStatusUnknownType",
+  "tests/test_htcondor_service.py::HTCondorServiceTestCase::testPingFailure",
+  "tests/test_htcondor_service.py::HTCondorServiceTestCase::testPingPermission",
+  "tests/test_htcondor_service.py::HTCondorServiceTestCase::testPingSuccess",
+  "tests/test_htcondor_service.py::HTCondorServiceTestCase::testPrepare",
+  "tests/test_htcondor_service.py::HTCondorServiceTestCase::testPrepareProvision",
+  "tests/test_htcondor_service.py::HTCondorServiceTestCase::testSubmitWithConfigPath",
+  "tests/test_htcondor_service.py::HTCondorServiceTestCase::testSubmitWithoutConfigPath",
+  "tests/test_htcondor_service.py::RestartTestCase::testAllJobsFinished",
+  "tests/test_htcondor_service.py::RestartTestCase::testAlreadyInQueue",
+  "tests/test_htcondor_service.py::RestartTestCase::testIdNotFound",
+  "tests/test_htcondor_service.py::RestartTestCase::testNoRescueDag",
+  "tests/test_htcondor_service.py::RestartTestCase::testSubmitDirNotFound",
+  "tests/test_lssthtc.py::HTCBackupFilesSinglePathTestCase::testSrcDestSame",
+  "tests/test_lssthtc.py::HTCBackupFilesSinglePathTestCase::testSuccess",
+  "tests/test_lssthtc.py::HTCBackupFilesTestCase::testDestInSubmitDir",
+  "tests/test_lssthtc.py::HTCBackupFilesTestCase::testDestNotInSubmitDir",
+  "tests/test_lssthtc.py::HTCBackupFilesTestCase::testDirectoryNotFound",
+  "tests/test_lssthtc.py::HTCBackupFilesTestCase::testRelativeSubdir",
+  "tests/test_lssthtc.py::HTCBackupFilesTestCase::testSubdags",
+  "tests/test_lssthtc.py::HTCBackupFilesTestCase::testSuccess",
+  "tests/test_lssthtc.py::HTCJobTestCase::testWriteDagCommandsNoop",
+  "tests/test_lssthtc.py::HTCJobTestCase::testWriteDagCommandsNotJob",
+  "tests/test_lssthtc.py::HTCJobTestCase::testWriteDagCommandsPayload",
+  "tests/test_lssthtc.py::HTCJobTestCase::testWriteSubmitFile",
+  "tests/test_lssthtc.py::HTCJobTestCase::testWriteSubmitFileExists",
+  "tests/test_lssthtc.py::HtcCheckDagmanOutputTestCase::test_missing_output_file",
+  "tests/test_lssthtc.py::HtcCheckDagmanOutputTestCase::test_no_messages",
+  "tests/test_lssthtc.py::HtcCheckDagmanOutputTestCase::test_submit_failure",
+  "tests/test_lssthtc.py::HtcCheckDagmanOutputTestCase::test_tmpdir_abort",
+  "tests/test_lssthtc.py::HtcCreateSubmitFromDagTestCase::testMaxIdleEnvVar",
+  "tests/test_lssthtc.py::HtcCreateSubmitFromDagTestCase::testMaxIdleGiven",
+  "tests/test_lssthtc.py::HtcCreateSubmitFromDagTestCase::testMaxIdleInDAGManConfig",
+  "tests/test_lssthtc.py::HtcCreateSubmitFromDagTestCase::testMaxIdleNotInDAGManConfig",
+  "tests/test_lssthtc.py::HtcCreateSubmitFromDagTestCase::testMaxJobsIdleParam",
+  "tests/test_lssthtc.py::HtcCreateSubmitFromDagTestCase::testNoMaxJobsIdle",
+  "tests/test_lssthtc.py::HtcDagTestCase::testWriteDagSubdir",
+  "tests/test_lssthtc.py::HtcDagTestCase::testWriteLazySubdag",
+  "tests/test_lssthtc.py::HtcDagTestCase::testWriteMissingJobData",
+  "tests/test_lssthtc.py::HtcTweakJobInfoTestCase::testAddingExitStatusFailure",
+  "tests/test_lssthtc.py::HtcTweakJobInfoTestCase::testAddingExitStatusSuccess",
+  "tests/test_lssthtc.py::HtcTweakJobInfoTestCase::testDirectAssignments",
+  "tests/test_lssthtc.py::HtcTweakJobInfoTestCase::testIncompatibleAdPassThru",
+  "tests/test_lssthtc.py::HtcTweakJobInfoTestCase::testJobStatusAssignmentExecuteEvent",
+  "tests/test_lssthtc.py::HtcTweakJobInfoTestCase::testJobStatusAssignmentJobAbortedEvent",
+  "tests/test_lssthtc.py::HtcTweakJobInfoTestCase::testJobStatusAssignmentJobHeldEvent",
+  "tests/test_lssthtc.py::HtcTweakJobInfoTestCase::testJobStatusAssignmentJobTerminatedEvent",
+  "tests/test_lssthtc.py::HtcTweakJobInfoTestCase::testJobStatusAssignmentPostScriptTerminatedEvent",
+  "tests/test_lssthtc.py::HtcTweakJobInfoTestCase::testJobStatusAssignmentReleaseEventForNodeJob",
+  "tests/test_lssthtc.py::HtcTweakJobInfoTestCase::testJobStatusAssignmentReleaseEventMainDagJob",
+  "tests/test_lssthtc.py::HtcTweakJobInfoTestCase::testJobStatusAssignmentSubmitEvent",
+  "tests/test_lssthtc.py::HtcTweakJobInfoTestCase::testLoggingUnknownLogEvent",
+  "tests/test_lssthtc.py::HtcTweakJobInfoTestCase::testMissingKey",
+  "tests/test_lssthtc.py::HtcWriteJobCommands::testAllCommands",
+  "tests/test_lssthtc.py::HtcWriteJobCommands::testFinal",
+  "tests/test_lssthtc.py::HtcWriteJobCommands::testNoCommands",
+  "tests/test_lssthtc.py::HtcWriteJobCommands::testPartialCommands",
+  "tests/test_lssthtc.py::ReadDagInfoTestCase::testFileMissing",
+  "tests/test_lssthtc.py::ReadDagNodesLogTestCase::testFileMissing",
+  "tests/test_lssthtc.py::ReadDagNodesLogTestCase::testRegular",
+  "tests/test_lssthtc.py::ReadDagNodesLogTestCase::testSubdags",
+  "tests/test_lssthtc.py::ReadDagStatusTestCase::testFileMissing",
+  "tests/test_lssthtc.py::ReadDagStatusTestCase::testRegular",
+  "tests/test_lssthtc.py::ReadDagStatusTestCase::testSubdags",
+  "tests/test_lssthtc.py::ReadNodeStatusTestCase::testMissingStatusFile",
+  "tests/test_lssthtc.py::ReadNodeStatusTestCase::testServiceJobNotSubmitted",
+  "tests/test_lssthtc.py::ReadNodeStatusTestCase::testSubdagsFailed",
+  "tests/test_lssthtc.py::ReadNodeStatusTestCase::testSubdagsRunning",
+  "tests/test_lssthtc.py::ReadRescueHeadersTestCase::testEmptyFile",
+  "tests/test_lssthtc.py::ReadRescueHeadersTestCase::testFirstLineNotComment",
+  "tests/test_lssthtc.py::ReadRescueHeadersTestCase::testOnlyHeaderLines",
+  "tests/test_lssthtc.py::ReadRescueHeadersTestCase::testTypical",
+  "tests/test_lssthtc.py::ReadRescueHeadersTestCase::testWhitespaceStripped",
+  "tests/test_lssthtc.py::ReadSingleNodeStatusTestCase::testAllDone",
+  "tests/test_lssthtc.py::ReadSingleNodeStatusTestCase::testFromDagJobAttribute",
+  "tests/test_lssthtc.py::ReadSingleNodeStatusTestCase::testInitFakeId",
+  "tests/test_lssthtc.py::ReadSingleNodeStatusTestCase::testMissingLogFiles",
+  "tests/test_lssthtc.py::ReadSingleNodeStatusTestCase::testMissingNodeStatusFile",
+  "tests/test_lssthtc.py::ReadSingleNodeStatusTestCase::testMixedStatuses",
+  "tests/test_lssthtc.py::ReadSingleNodeStatusTestCase::testRunningWorkflow",
+  "tests/test_lssthtc.py::ReadSingleNodeStatusTestCase::testServiceJobPlaceholder",
+  "tests/test_lssthtc.py::SummarizeDagTestCase::test_no_dag_file",
+  "tests/test_lssthtc.py::SummarizeDagTestCase::test_noop",
+  "tests/test_lssthtc.py::SummarizeDagTestCase::test_service",
+  "tests/test_lssthtc.py::SummarizeDagTestCase::test_subdags",
+  "tests/test_lssthtc.py::SummarizeDagTestCase::test_success",
+  "tests/test_lssthtc.py::TestLsstHtc::testHtcEscapeDouble",
+  "tests/test_lssthtc.py::TestLsstHtc::testHtcEscapeInt",
+  "tests/test_lssthtc.py::TestLsstHtc::testHtcEscapeNoSideEffect",
+  "tests/test_lssthtc.py::TestLsstHtc::testHtcEscapeQuot",
+  "tests/test_lssthtc.py::TestLsstHtc::testHtcEscapeSingle",
+  "tests/test_lssthtc.py::TestLsstHtc::testHtcVersion",
+  "tests/test_lssthtc.py::UpdateRescueFileTestCase::testSuccess",
+  "tests/test_lssthtc.py::UpdateRescueHeadersTestCase::testEmptyHeader",
+  "tests/test_lssthtc.py::UpdateRescueHeadersTestCase::testMultipleFailedSubdags",
+  "tests/test_lssthtc.py::UpdateRescueHeadersTestCase::testNoFailedNodesLine",
+  "tests/test_lssthtc.py::UpdateRescueHeadersTestCase::testNoSubdagFailures",
+  "tests/test_lssthtc.py::UpdateRescueHeadersTestCase::testWithFailedSubdag",
+  "tests/test_lssthtc.py::WriteRescueHeadersTestCase::testEmptyList",
+  "tests/test_lssthtc.py::WriteRescueHeadersTestCase::testSingleLine",
+  "tests/test_lssthtc.py::WriteRescueHeadersTestCase::testTypical",
+  "tests/test_prepare_utils.py::CreateCheckJobTestCase::testNodeSetSuccess",
+  "tests/test_prepare_utils.py::CreateCheckJobTestCase::testSuccess",
+  "tests/test_prepare_utils.py::CreateJobTestCase::testNoOverwrite",
+  "tests/test_prepare_utils.py::CreateJobTestCase::testNodesetWithNoRequirements",
+  "tests/test_prepare_utils.py::CreateJobTestCase::testNodesetWithRequirements",
+  "tests/test_prepare_utils.py::CreatePeriodicReleaseExprTestCase::testMultiplierNone",
+  "tests/test_prepare_utils.py::CreatePeriodicReleaseExprTestCase::testNoReleaseExpr",
+  "tests/test_prepare_utils.py::CreatePeriodicRemoveExprTestCase::testBasicRemoveExpr",
+  "tests/test_prepare_utils.py::CreatePeriodicRemoveExprTestCase::testBasicRemoveExprMultiplierNone",
+  "tests/test_prepare_utils.py::CreatePeriodicRemoveExprTestCase::testMemoryRemoveExpr",
+  "tests/test_prepare_utils.py::GatherSiteValuesTestCase::testAllThere",
+  "tests/test_prepare_utils.py::GatherSiteValuesTestCase::testAttrsProfile",
+  "tests/test_prepare_utils.py::GatherSiteValuesTestCase::testNotSpecified",
+  "tests/test_prepare_utils.py::GroupToSubdagTestCase::testBlocking",
+  "tests/test_prepare_utils.py::HandleJobOutputsTestCase::testLogging",
+  "tests/test_prepare_utils.py::HandleJobOutputsTestCase::testNoOutputsNoSharedFilesystem",
+  "tests/test_prepare_utils.py::HandleJobOutputsTestCase::testNoOutputsSharedFilesystem",
+  "tests/test_prepare_utils.py::HandleJobOutputsTestCase::testWithAnOutputNoSharedFilesystem",
+  "tests/test_prepare_utils.py::HandleJobOutputsTestCase::testWithOutputsNoSharedFilesystem",
+  "tests/test_prepare_utils.py::HandleJobOutputsTestCase::testWithOutputsSharedFilesystem",
+  "tests/test_prepare_utils.py::ReplaceCmdVarsTestCase::testKeyError",
+  "tests/test_prepare_utils.py::ReplaceWmsVarsTestCase::testAttemptNum",
+  "tests/test_prepare_utils.py::ReplaceWmsVarsTestCase::testNoWmsVar",
+  "tests/test_prepare_utils.py::ReplaceWmsVarsTestCase::testUnrecognized",
+  "tests/test_prepare_utils.py::TranslateDagCmdsTestCase::testPriority",
+  "tests/test_prepare_utils.py::TranslateJobCmdsTestCase::testArgumentsReplaceWmsVars",
+  "tests/test_prepare_utils.py::TranslateJobCmdsTestCase::testEnvironmentBasic",
+  "tests/test_prepare_utils.py::TranslateJobCmdsTestCase::testEnvironmentDoubleQuotes",
+  "tests/test_prepare_utils.py::TranslateJobCmdsTestCase::testEnvironmentSingleQuotes",
+  "tests/test_prepare_utils.py::TranslateJobCmdsTestCase::testEnvironmentSpaces",
+  "tests/test_prepare_utils.py::TranslateJobCmdsTestCase::testPeriodicRemoveNoRetries",
+  "tests/test_prepare_utils.py::TranslateJobCmdsTestCase::testProfileCached",
+  "tests/test_prepare_utils.py::TranslateJobCmdsTestCase::testProfileJobCommands",
+  "tests/test_prepare_utils.py::TranslateJobCmdsTestCase::testRetryUnlessBad",
+  "tests/test_prepare_utils.py::TranslateJobCmdsTestCase::testRetryUnlessInt",
+  "tests/test_prepare_utils.py::TranslateJobCmdsTestCase::testRetryUnlessList",
+  "tests/test_prepare_utils.py::TranslateJobCmdsTestCase::testRetryUnlessNone",
+]

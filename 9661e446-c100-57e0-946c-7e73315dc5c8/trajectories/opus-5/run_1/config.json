@@ -1,0 +1,26 @@
+{
+    "task": {
+        "path": "/tmp/harbor_task.bukbiyjc/9661e446-c100-57e0-946c-7e73315dc5c8"
+    },
+    "trial_name": "9661e446-c100-57e0-946c-7e73315d__DqQXZXU",
+    "trials_dir": "/home/deepanshu-agrawal40/envora-harness-1/output/2026-10-29__13-37-29",
+    "environment_build_timeout_multiplier": 4.0,
+    "agent": {
+        "name": "crossrepo_harness.adapters.reasoning_openhands_sdk:ReasoningOpenHandsSDK",
+        "model_name": "anthropic/claude-opus-5",
+        "extra_allowed_hosts": [
+            "cc-bridge-internal"
+        ],
+        "env": {
+            "LLM_BASE_URL": "http://cc-bridge-internal:8765",
+            "LLM_API_KEY": "kaij****tub",
+            "LLM_DROP_PARAMS": "true"
+        }
+    },
+    "environment": {
+        "type": "docker",
+        "force_build": true,
+        "delete": false
+    },
+    "job_id": "7f6a9a7a-3203-4e02-8960-8343a15c8d71"
+}

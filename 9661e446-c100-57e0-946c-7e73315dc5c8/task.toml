@@ -1,0 +1,133 @@
+schema_version = "1.4"
+
+[task]
+name = "ethara/envora-evcc-modbus-raw-forward"
+project_id = "Envora-001"
+version = "1.0.0"
+
+[metadata]
+uuid = "9661e446-c100-57e0-946c-7e73315dc5c8"
+difficulty = "medium"
+authors = [
+    { name = "deepanshu.agrawal40@ethara.ai" },
+    { name = "rahul.yadav@ethara.ai" },
+]
+tags = [
+  "crossrepo",
+  "go",
+  "source-level",
+  "evcc-io",
+  "mbserver",
+  "read-across-edit-one",
+]
+supported_platforms = [
+  "linux/amd64",
+  "linux/arm64",
+]
+
+[metadata.provenance]
+target_repo = "evcc-io/evcc"
+external_repo = "andig/mbserver"
+base_commit = "6ba94d3e378ab401a4322a054810d148f27ce6a9"
+pr_url = "https://github.com/evcc-io/evcc/pull/34735"
+
+[[repos]]
+name = "mbserver"
+url = "https://github.com/andig/mbserver.git"
+commit = "a196e033ec3996ca04c10701dfbfc3013d25b4b2"
+path = "/workspace/mbserver"
+editable_install = false
+install_order = 0
+sanitize_history = true
+
+[[repos]]
+name = "evcc"
+url = "https://github.com/evcc-io/evcc.git"
+commit = "6ba94d3e378ab401a4322a054810d148f27ce6a9"
+path = "/workspace/evcc"
+editable_install = true
+install_order = 1
+sanitize_history = true
+
+[environment]
+docker_image = "426628337772.dkr.ecr.ap-south-1.amazonaws.com/envora:9661e446-c100-57e0-946c-7e73315dc5c8@sha256:fce9276107ed246d6c5952d378a97fc79d4ddcede1f348dc934bf28f71462b67"
+resolved_image_digest = "sha256:fce9276107ed246d6c5952d378a97fc79d4ddcede1f348dc934bf28f71462b67"
+cpus = 4
+memory_mb = 8192
+storage_mb = 20480
+environment_form = "environment/Dockerfile"
+network_mode = "public"
+build_timeout_sec = 3600.0
+
+[agent]
+timeout_sec = 10800.0
+turn_budget = 600
+max_turns = 600
+network_mode = "allowlist"
+allowed_hosts = [ "192.168.64.1",]
+
+[verifier]
+timeout_sec = 2700.0
+environment_mode = "separate"
+network_mode = "allowlist"
+allowed_hosts = [ "api.anthropic.com", "api.openai.com",]
+
+[[verifier.collect]]
+command = "tar -C / -czf /tmp/agent_workspace.tgz workspace"
+service = "main"
+timeout_sec = 600.0
+
+[[artifacts]]
+source = "/tmp/agent_workspace.tgz"
+destination = "agent_workspace.tgz"
+
+[[artifacts]]
+source = "/logs/agent/trajectory.json"
+destination = "trajectory.json"
+
+[verifier.environment]
+docker_image = "426628337772.dkr.ecr.ap-south-1.amazonaws.com/envora:9661e446-verifier-sdkfix@sha256:e36a4a6a3cb70c2ec0345156c770b96f88d7559a6cda726221f02a5cfed226ab"
+resolved_image_digest = "sha256:e36a4a6a3cb70c2ec0345156c770b96f88d7559a6cda726221f02a5cfed226ab"
+network_mode = "allowlist"
+allowed_hosts = [ "api.anthropic.com", "api.openai.com",]
+build_timeout_sec = 3600.0
+os = "linux"
+cpus = 4
+memory_mb = 8192
+storage_mb = 20480
+
+[verifier.env]
+ANTHROPIC_API_KEY = "${ANTHROPIC_API_KEY:-}"
+ANTHROPIC_BASE_URL = "${ANTHROPIC_BASE_URL:-}"
+OPENAI_API_KEY = "${OPENAI_API_KEY:-}"
+OPENAI_BASE_URL = "${OPENAI_BASE_URL:-}"
+REWARDKIT_JUDGE = "${REWARDKIT_JUDGE:-}"
+REWARDKIT_REASONING_EFFORT = "${REWARDKIT_REASONING_EFFORT:-}"
+CLAUDE_CODE_OAUTH_TOKEN = "${CLAUDE_CODE_OAUTH_TOKEN:-}"
+
+[verifier.site_runtime]
+version = "3.1.0"
+capabilities = []
+
+[verifier.f2p_p2p]
+per_repo = true
+
+[[verifier.f2p_p2p.repo_tests]]
+repo = "evcc"
+test_patch = "tests/outcome/test.patch"
+f2p_tests = [
+  "server/modbus/proxy_test.go::TestRawFunctionCodes",
+  "server/modbus/proxy_test.go::TestVendorExceptionPassedThrough",
+  "server/modbus/proxy_test.go::TestRawConcurrentClients",
+  "util/modbus/connection_test.go::TestSendRawNotRetried",
+  "util/modbus/connection_test.go::TestSendRawExceptionKeepsConnection",
+  "util/modbus/connection_test.go::TestSendRawInvalidResponse",
+  "util/modbus/connection_test.go::TestSendRawUnsupported",
+  "util/modbus/connection_test.go::TestSendRawTooLong",
+]
+p2p_tests = [
+  "server/modbus/proxy_test.go::TestConcurrentRead",
+  "server/modbus/proxy_test.go::TestReadCoils",
+  "server/modbus/proxy_test.go::TestUpstreamTimeout",
+  "util/modbus/connection_test.go::TestReadReissuesAfterPeerClose",
+]

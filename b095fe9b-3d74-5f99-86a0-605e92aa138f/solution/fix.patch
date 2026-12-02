@@ -1,0 +1,508 @@
+diff --git a/fern/versions/latest/pages/observability/configuration.mdx b/fern/versions/latest/pages/observability/configuration.mdx
+--- a/fern/versions/latest/pages/observability/configuration.mdx
++++ b/fern/versions/latest/pages/observability/configuration.mdx
+@@ -38,8 +38,6 @@ telemetry:
+ | `metrics_enabled` | `true` | Emit metrics. |
+ | `memory_profiling` | disabled | Sample host capacity and each managed server process tree. See below. |
+ | `logs_enabled` | `false` | Bridge Python logging to OpenTelemetry logs. |
+-| `export_strategy` | `all_ranks` | Which processes export. See below. |
+-| `export_rank` | `-1` | For `single_rank`: which rank exports. `-1` means the last rank. |
+ | `run_id` | generated | Correlates every process of one run. |
+ 
+ ### Memory Profiling
+@@ -65,15 +63,13 @@ slow is the model server." With the default, each process reports
+ `nemo-gym/<server name>`, and the unsuffixed name remains available as the
+ `nemo.gym.service_group` resource attribute so you can still group the fleet.
+ 
+-### Why `export_strategy` Defaults to `all_ranks`
++### Every Server Process Exports
+ 
+-NeMo-RL and Megatron-LM default to `single_rank`, because they run one process tree where
+-rank 0 sees a representative slice of the work. NeMo Gym is different: each server is an
+-independent process and is rank 0 of its own world of one. Silencing any of them puts a
+-hole in the middle of every distributed trace, so all of them export.
+-
+-Set `single_rank` only if you are running NeMo Gym inside a larger ranked job and know
+-what you are filtering.
++Each server is an independent process that reports itself as rank 0 of a world of one, so
++every server exports. Silencing any of them would leave a gap in every trace that crosses
++it. The `export_strategy` and `export_rank` fields were removed when `nemo-lens` dropped
++rank-based export filtering. Older configs that still set them keep loading, and the
++fields have no effect.
+ 
+ ## Environment Variables
+ 
+@@ -91,7 +87,6 @@ config file.
+ | `NEMO_GYM_OTEL_MEMORY_PROFILING_ENABLED` | `memory_profiling.enabled` |
+ | `NEMO_GYM_OTEL_MEMORY_PROFILING_INTERVAL_SECONDS` | `memory_profiling.interval_seconds` |
+ | `NEMO_GYM_OTEL_LOGS_ENABLED` | `logs_enabled` |
+-| `NEMO_GYM_OTEL_EXPORT_STRATEGY` | `export_strategy` |
+ | `NEMO_GYM_OTEL_RUN_ID` | `run_id` |
+ | `OTEL_SERVICE_NAME` | `service_name` |
+ 
+diff --git a/fern/versions/latest/pages/observability/span-groups.mdx b/fern/versions/latest/pages/observability/span-groups.mdx
+--- a/fern/versions/latest/pages/observability/span-groups.mdx
++++ b/fern/versions/latest/pages/observability/span-groups.mdx
+@@ -66,9 +66,10 @@ telemetry:
+   span_groups: "server,http_client,verify"
+ ```
+ 
+-Names are case-insensitive and surrounding whitespace is ignored. An unknown name raises
+-an error listing the valid options rather than silently resolving to nothing — a typo in
+-`span_groups` would otherwise look identical to telemetry being broken.
++Names are case-insensitive and surrounding whitespace is ignored. An unknown name does not
++raise an error. Each server logs a warning that names the unknown entry and lists the
++registered groups, then ignores it. If telemetry looks broken, check the server logs for
++that warning first.
+ 
+ ## Cost
+ 
+@@ -94,6 +95,13 @@ without a second layer.
+ There is no `dataset` group. NeMo Gym's dataset code is command-line upload and download
+ tooling rather than a runtime path, so there is nothing worth tracing.
+ 
+-Span groups inherited from `nemo-lens` that relate to training, such as `checkpoint`,
+-`step`, and `optimizer`, remain resolvable and are reachable through `all`, but no NeMo
+-Gym code emits under them.
++## Running Inside NeMo RL
++
++When NeMo Gym runs in the same process as NeMo RL, both libraries register their span
++groups with `nemo-lens`, and presets combine across libraries. `default` selects NeMo RL's
++default groups and NeMo Gym's. The `job` and `rollout` names belong to both libraries, so
++enabling either name enables both libraries' spans.
++
++`nemo-lens` allows one telemetry setup per process. If NeMo RL sets up telemetry first,
++NeMo Gym reuses it. NeMo RL's span-group setting, service name, and exporter then apply,
++and NeMo Gym's `telemetry:` block is ignored in that process.
+diff --git a/nemo_gym/telemetry/README.md b/nemo_gym/telemetry/README.md
+--- a/nemo_gym/telemetry/README.md
++++ b/nemo_gym/telemetry/README.md
+@@ -22,7 +22,7 @@ Everything else here is supporting work for that.
+ | --- | --- | --- | --- |
+ | Process model | one process tree | Ray driver + actors | **N independent FastAPI processes** |
+ | How settings reach a worker | in-process | Ray `runtime_env` | **`os.environ` snapshotted by `Popen`** |
+-| Default `export_strategy` | `single_rank` | `single_rank` | **`all_ranks`** |
++| Which processes export | rank filter | rank filter | **every server process** |
+ | The hard part | where to put a span | driver/worker split | **cross-process context propagation** |
+ 
+ Gym's servers share no memory and inherit no handle. The orchestrator
+@@ -30,9 +30,13 @@ Gym's servers share no memory and inherit no handle. The orchestrator
+ `NEMO_GYM_OTEL_*` environment variables *before* spawning anything, and each server
+ process reads that environment back. That is the whole of the coordination.
+ 
+-`all_ranks` is the default because each Gym server is rank 0 of its own world of 1. A
+-rank-based filter would either silence all of them or none, and any silenced process is a
+-hole in the middle of a distributed trace.
++Every Gym server exports and reports itself as rank 0 of a world of 1. A rank-based
++filter would either silence all of them or none, and any silenced process is a hole in the
++middle of a distributed trace.
++
++nemo-lens allows one `setup_telemetry` per process. When Gym runs inside a NeMo-RL process
++that already called it, `init_telemetry` reuses those providers and leaves their shutdown
++to NeMo-RL.
+ 
+ ## Files
+ 
+@@ -40,7 +44,7 @@ hole in the middle of a distributed trace.
+ | --- | --- |
+ | `config.py` | `TelemetryConfig` — the `telemetry:` block. Imports pydantic only. |
+ | `setup.py` | Lifecycle: `configure_telemetry_env` (orchestrator), `init_telemetry` (per server process), `get_telemetry`, `shutdown_telemetry`. |
+-| `span_groups.py` | `GymSpanGroup` — Gym's groups and the `default` / `per_rollout` / `all` presets. |
++| `span_groups.py` | `GymSpanGroup` — Gym's groups and the `default` / `per_rollout` presets, registered with nemo-lens's `SpanRegistry` at import. |
+ | `metrics.py` | Wrapper over nemo-lens's `gym.*` instruments, with a stated position on each. |
+ | `memory.py` | Centralized host and logical-server process-tree memory sampling. |
+ | `_fallbacks.py` | The single import point for instrumentation primitives. |
+diff --git a/nemo_gym/telemetry/_fallbacks.py b/nemo_gym/telemetry/_fallbacks.py
+--- a/nemo_gym/telemetry/_fallbacks.py
++++ b/nemo_gym/telemetry/_fallbacks.py
+@@ -30,7 +30,7 @@ while lens is present.
+ 
+ The no-op branch below is one of the four places named in
+ ``kb/knowledge/conventions/fallback-sync.md``. It mirrors ``nemo/lens/fallbacks.py`` at
+-commit ``b85578fc``; when a signature changes there, change it here in the same PR.
++commit ``b0f977d4``; when a signature changes there, change it here in the same PR.
+ ``tests/unit_tests/telemetry/test_fallbacks.py`` asserts the two agree parameter-for-
+ parameter whenever lens is importable.
+ """
+diff --git a/nemo_gym/telemetry/config.py b/nemo_gym/telemetry/config.py
+--- a/nemo_gym/telemetry/config.py
++++ b/nemo_gym/telemetry/config.py
+@@ -74,19 +74,8 @@ class TelemetryConfig(BaseModel, extra="allow"):
+     span_groups: str = "default"
+     """Span-group spec: a preset (``default`` | ``per_rollout`` | ``all``) or a
+     comma-separated list of group names (e.g. ``"default,sandbox"``). See
+-    :class:`~nemo_gym.telemetry.span_groups.GymSpanGroup`."""
+-
+-    export_strategy: str = "all_ranks"
+-    """Which processes export: ``all_ranks`` | ``single_rank`` | ``sampled`` |
+-    ``first_rank_per_node``.
+-
+-    Defaults to ``all_ranks``, unlike NeMo-RL and Megatron-LM which default to
+-    ``single_rank``. Those run one process tree per job where rank 0 sees a
+-    representative slice; Gym runs N independent server processes, each rank 0 of its own
+-    world. Silencing any of them puts a hole in the middle of every distributed trace."""
+-
+-    export_rank: int = -1
+-    """For ``single_rank``: which rank exports (``-1`` = last rank)."""
++    :class:`~nemo_gym.telemetry.span_groups.GymSpanGroup`. An unknown name is logged as a
++    warning and ignored rather than rejected."""
+ 
+     traces_enabled: bool = True
+     """Emit trace spans."""
+diff --git a/nemo_gym/telemetry/setup.py b/nemo_gym/telemetry/setup.py
+--- a/nemo_gym/telemetry/setup.py
++++ b/nemo_gym/telemetry/setup.py
+@@ -32,10 +32,9 @@ So there are two entry points:
+   ``SimpleServer.run_webserver``. It reads that propagated environment and builds this
+   process's providers.
+ 
+-``export_strategy`` defaults to ``all_ranks`` here rather than ``single_rank``. Each Gym
+-server is rank 0 of its own world of 1, so a rank-based filter would either silence every
+-process or none; and silencing any one of them puts a hole in the middle of the
+-distributed trace this integration exists to produce.
++nemo-lens allows one ``setup_telemetry`` per process. When something else in the process
++already called it — NeMo-RL, when Gym runs inside an RL job — :func:`init_telemetry`
++reuses those providers instead of failing, and leaves their shutdown to their owner.
+ 
+ Importing this module never requires nemo-lens: every lens import is function-local and
+ guarded. With lens absent, or ``enabled: false``, the init functions return ``None`` and
+@@ -67,6 +66,9 @@ logger = logging.getLogger(__name__)
+ #: raises on for a second call in the same process.
+ _TELEMETRY_HANDLE: Optional["TelemetryHandle"] = None
+ _INITIALISED = False
++#: False when ``_TELEMETRY_HANDLE`` wraps providers another library set up in this
++#: process. Shutting those down would end that library's telemetry too.
++_OWNS_PROVIDERS = False
+ _INIT_LOCK = threading.Lock()
+ 
+ #: ``NemoLensConfig.from_env`` reads ``NEMO_GYM_OTEL_<KEY>`` first, then ``NEMO_LENS_<KEY>``.
+@@ -91,8 +93,6 @@ TELEMETRY_KEY_NAME = "telemetry"
+ _ENV_FIELD_MAP = {
+     "enabled": f"{_OTEL_PREFIX}_ENABLED",
+     "span_groups": f"{_OTEL_PREFIX}_SPAN_GROUPS",
+-    "export_strategy": f"{_OTEL_PREFIX}_EXPORT_STRATEGY",
+-    "export_rank": f"{_OTEL_PREFIX}_EXPORT_RANK",
+     "traces_enabled": f"{_OTEL_PREFIX}_TRACES_ENABLED",
+     "metrics_enabled": f"{_OTEL_PREFIX}_METRICS_ENABLED",
+     "logs_enabled": f"{_OTEL_PREFIX}_LOGS_ENABLED",
+@@ -350,8 +350,6 @@ def init_telemetry(
+     server_name: Optional[str] = None,
+     server_type: Optional[str] = None,
+     resource_attributes: Optional[dict] = None,
+-    rank: int = 0,
+-    world_size: int = 1,
+ ) -> Optional["TelemetryHandle"]:
+     """Initialise this process's telemetry. Call once per process; idempotent.
+ 
+@@ -364,15 +362,14 @@ def init_telemetry(
+         server_type: ``resources_servers`` | ``responses_api_agents`` |
+             ``responses_api_models``, or ``orchestrator`` for the CLI.
+         resource_attributes: Extra process-lifetime attributes to merge.
+-        rank / world_size: Passed to the export strategy. Each Gym server process is rank
+-            0 of a world of 1 by default, which is why ``all_ranks`` is the default
+-            strategy.
+ 
+     Returns:
+         The :class:`TelemetryHandle`, or ``None`` when nemo-lens is absent or telemetry is
+-        disabled. Never raises: a telemetry failure must not take a server down.
++        disabled. When another library already initialised nemo-lens in this process, a
++        handle over its providers; Gym's service name and resource attributes do not apply
++        then. Never raises: a telemetry failure must not take a server down.
+     """
+-    global _TELEMETRY_HANDLE, _INITIALISED
++    global _TELEMETRY_HANDLE, _INITIALISED, _OWNS_PROVIDERS
+     # The whole check-and-set plus the actual setup_telemetry() call is one critical
+     # section: without the lock, two threads can both observe `_INITIALISED is False`
+     # before either sets it and both call setup_telemetry, which nemo-lens raises on for
+@@ -388,19 +385,30 @@ def init_telemetry(
+             return None
+ 
+         try:
+-            from nemo.lens import NemoLensConfig, setup_telemetry
++            from nemo.lens import NemoLensConfig, TelemetryHandle, get_meter, get_tracer, setup_telemetry
++            from nemo.lens import handle as lens_handle
++            from nemo.lens.semconv import NV_DL_RANK, NV_DL_WORLD_SIZE
+         except ImportError:
+             logger.debug("nemo-lens is not installed; telemetry stays disabled")
+             return None
+ 
+-        from nemo_gym.telemetry.span_groups import GymSpanGroup
++        # Registers Gym's span groups, which setup_telemetry resolves the spec against.
++        import nemo_gym.telemetry.span_groups  # noqa: F401
++
++        # nemo-lens raises on a second setup_telemetry in one process. Its init flag is
++        # private, but it is the only signal that another library owns the providers. Lens
++        # sets it only for an enabled setup, so the owner is exporting.
++        if getattr(lens_handle, "_INITIALIZED", False):
++            _TELEMETRY_HANDLE = TelemetryHandle(tracer=get_tracer(), meter=get_meter(), is_exporting=True)
++            logger.info(
++                "nemo-lens was already initialised in this process; Gym reuses its providers "
++                "and span-group spec (server=%s)",
++                server_name,
++            )
++            return _TELEMETRY_HANDLE
+ 
+         try:
+-            config = NemoLensConfig.from_env(
+-                prefix=_OTEL_PREFIX,
+-                fallback_prefix=_OTEL_FALLBACK_PREFIX,
+-                span_group_cls=GymSpanGroup,
+-            )
++            config = NemoLensConfig.from_env(prefix=_OTEL_PREFIX, fallback_prefix=_OTEL_FALLBACK_PREFIX)
+         except ValueError:
+             logger.warning("nemo-lens: invalid telemetry environment; telemetry disabled", exc_info=True)
+             return None
+@@ -417,16 +425,21 @@ def init_telemetry(
+ 
+         attrs = _build_resource_attributes(server_name, server_type)
+         attrs["nemo.gym.service_group"] = service_group
++        # Each Gym server is its own single-process world. nemo-lens warns when a process
++        # reports no rank, since the collector could not filter it by rank.
++        attrs[NV_DL_RANK] = 0
++        attrs[NV_DL_WORLD_SIZE] = 1
+         if resource_attributes:
+             attrs.update(resource_attributes)
+ 
+         try:
+-            handle = setup_telemetry(config, rank=rank, world_size=world_size, resource_attributes=attrs)
++            handle = setup_telemetry(config, resource_attributes=attrs)
+         except Exception:
+             logger.warning("nemo-lens: telemetry setup failed; continuing without it", exc_info=True)
+             return None
+ 
+         _TELEMETRY_HANDLE = handle
++        _OWNS_PROVIDERS = True
+ 
+         if config.logs_enabled and handle.is_exporting:
+             try:
+@@ -455,10 +468,11 @@ def shutdown_telemetry(timeout_ms: int = 5000) -> None:
+     """Flush and shut down this process's telemetry providers.
+ 
+     Idempotent — ``TelemetryHandle.shutdown`` guards against a second call, and Gym
+-    reaches this from more than one terminal path. Never raises.
++    reaches this from more than one terminal path. A no-op when Gym reused providers that
++    another library set up. Never raises.
+     """
+     handle = _TELEMETRY_HANDLE
+-    if handle is None:
++    if handle is None or not _OWNS_PROVIDERS:
+         return
+     try:
+         handle.shutdown(timeout_ms=timeout_ms)
+@@ -472,6 +486,7 @@ def _reset_for_testing() -> None:
+     Test-only. Production code has exactly one init per process, which is what
+     ``_INITIALISED`` enforces.
+     """
+-    global _TELEMETRY_HANDLE, _INITIALISED
++    global _TELEMETRY_HANDLE, _INITIALISED, _OWNS_PROVIDERS
+     _TELEMETRY_HANDLE = None
+     _INITIALISED = False
++    _OWNS_PROVIDERS = False
+diff --git a/nemo_gym/telemetry/span_groups.py b/nemo_gym/telemetry/span_groups.py
+--- a/nemo_gym/telemetry/span_groups.py
++++ b/nemo_gym/telemetry/span_groups.py
+@@ -12,15 +12,18 @@
+ # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ # See the License for the specific language governing permissions and
+ # limitations under the License.
+-"""NeMo Gym span groups — the knob that decides which spans exist at all.
++"""NeMo Gym span groups, declared into nemo-lens's ``SpanRegistry``.
+ 
+ A span group is checked at every instrumentation site before any work happens, so a
+-disabled group costs one frozenset membership test. ``GymSpanGroup`` extends the shared
+-``nemo.lens.groups.SpanGroup`` with Gym-shaped groups and replaces its training-oriented
+-presets with rollout-oriented ones.
++disabled group costs one frozenset membership test. nemo-lens ships no group names of its
++own: a consuming library registers the groups it emits under its own namespace, and users
++select from them with the ``span_groups`` spec. Importing this module registers Gym's groups
++and presets, so it must be imported before ``setup_telemetry``; ``init_telemetry`` does that.
+ 
+-Span groups live downstream, in the consumer, not in nemo-lens — the same call the
+-NeMo-RL integration made (``RLSpanGroup``), and the direction lens itself is heading.
++``GymSpanGroup`` is a bag of ``str`` constants rather than a lens subclass, because
++``managed_span`` and ``is_span_group_enabled`` take the group as a plain string. Call sites
++keep reading ``GymSpanGroup.SANDBOX`` so the spelling lives in one place, and the constants
++stay importable without nemo-lens: the *gate* is conditional, not the name.
+ 
+ Presets
+ -------
+@@ -30,17 +33,15 @@ Presets
+     agent, model, and resources server processes** — the whole point of the integration
+     works without tuning.
+ ``per_rollout``
+-    The spine plus per-request detail (``verify``, ``agent``, ``model_call``,
+-    ``tool_call``). Omits ``job`` so each rollout is its own bounded root trace rather
+-    than nesting every rollout under one run-long span — the same reasoning behind
+-    NeMo-RL's ``per_step``.
++    The spine plus per-request detail (``verify``, ``agent``, ``model_call``). Omits
++    ``job`` so each rollout is its own bounded root trace rather than nesting every
++    rollout under one run-long span — the same reasoning behind NeMo-RL's ``per_step``.
+ ``all``
+-    Every group, including ``sandbox`` and the groups inherited from nemo-lens.
++    Reserved by nemo-lens: every group registered in the process, including ``sandbox``.
+ 
+-Only groups Gym actually emits under appear in ``default`` and ``per_rollout``. The
+-training-oriented groups inherited from ``nemo.lens.groups.SpanGroup`` (``checkpoint``,
+-``step``, ``optimizer``, ``evaluate``, ...) remain resolvable, and are reachable through
+-``all``, but no Gym call site emits under them.
++Registration is process-global, and presets **union** across namespaces. When Gym runs
++inside a NeMo-RL process, ``default`` selects NeMo-RL's default groups *and* Gym's, and the
++``job`` and ``rollout`` names are shared with NeMo-RL's groups of the same name.
+ 
+ There is deliberately no ``tool_call`` or ``dataset`` group. A resources-server tool call
+ is already a SERVER span named after its route (``POST /get_weather``), which answers the
+@@ -57,61 +58,16 @@ reason.
+ from typing import ClassVar, Final
+ 
+ 
+-try:
+-    from nemo.lens.groups import SpanGroup
+-except ImportError:
+-    # TODO(ahmadki): SpanGroups are moving from nemo-lens to downstream consumers, at
+-    # which point this stub and the try/except disappear and GymSpanGroup stands alone.
+-    class SpanGroup:  # type: ignore[no-redef]
+-        """Minimal stub used when nemo-lens is not installed.
++#: Registry namespace Gym owns. Also the key for ``SpanRegistry.unregister``.
++NAMESPACE = "nemo_gym"
+ 
+-        Mirrors ``nemo.lens.groups.SpanGroup`` at commit ``b85578fc``. ``resolve()``
+-        raises rather than returning a wrong answer: without lens there is nothing to
+-        enable, and silently returning an empty set would make a typo in
+-        ``telemetry.span_groups`` indistinguishable from a working config.
+-        """
+ 
+-        JOB = "job"
+-        CHECKPOINT = "checkpoint"
+-        EVALUATE = "evaluate"
+-        MODEL_INIT = "model_init"
+-        LOAD_CHECKPOINT = "load_checkpoint"
+-        STEP = "step"
+-        FORWARD_BACKWARD = "forward_backward"
+-        OPTIMIZER = "optimizer"
+-
+-        ALL_GROUPS: Final[frozenset] = frozenset(
+-            [
+-                JOB,
+-                CHECKPOINT,
+-                EVALUATE,
+-                MODEL_INIT,
+-                LOAD_CHECKPOINT,
+-                STEP,
+-                FORWARD_BACKWARD,
+-                OPTIMIZER,
+-            ]
+-        )
+-
+-        _PRESETS: ClassVar[dict] = {
+-            "default": frozenset([JOB, CHECKPOINT, EVALUATE]),
+-            "per_step": frozenset(
+-                [JOB, CHECKPOINT, EVALUATE, MODEL_INIT, LOAD_CHECKPOINT, STEP, FORWARD_BACKWARD, OPTIMIZER]
+-            ),
+-            "all": ALL_GROUPS,
+-        }
+-
+-        @classmethod
+-        def resolve(cls, spec: str) -> frozenset:
+-            raise RuntimeError("SpanGroup.resolve() requires nemo-lens. Install it with: uv sync --extra telemetry")
+-
+-
+-class GymSpanGroup(SpanGroup):
+-    """Span groups for NeMo Gym instrumentation."""
+-
+-    # ------------------------------------------------------------------ #
+-    # Gym-specific groups
+-    # ------------------------------------------------------------------ #
++class GymSpanGroup:
++    """Span group names for NeMo Gym instrumentation."""
++
++    JOB = "job"
++    """The whole ``gym eval`` / rollout-collection run, driver side. Shares its name with
++    NeMo-RL's run-level group, so one spec entry selects both."""
+ 
+     SERVER = "server"
+     """Inbound FastAPI request spans on every Gym server process. The ingress half of
+@@ -137,31 +93,55 @@ class GymSpanGroup(SpanGroup):
+     SANDBOX = "sandbox"
+     """Sandbox provider create/exec/delete spans."""
+ 
+-    # ------------------------------------------------------------------ #
+-    # All groups and presets
+-    # ------------------------------------------------------------------ #
+-
+-    ALL_GROUPS: Final[frozenset] = SpanGroup.ALL_GROUPS | frozenset(
+-        [
+-            SERVER,
+-            HTTP_CLIENT,
+-            ROLLOUT,
+-            VERIFY,
+-            AGENT,
+-            MODEL_CALL,
+-            SANDBOX,
+-        ]
+-    )
++    ALL_GROUPS: Final[frozenset] = frozenset([JOB, SERVER, HTTP_CLIENT, ROLLOUT, VERIFY, AGENT, MODEL_CALL, SANDBOX])
+ 
+     #: The groups that make one rollout appear as one trace across Gym's server
+     #: processes. Every preset is a superset of this.
+     CROSS_PROCESS_SPINE: Final[frozenset] = frozenset([SERVER, HTTP_CLIENT, ROLLOUT])
+ 
++    #: ``all`` is not here: nemo-lens reserves it as a wildcard over every registered group.
+     _PRESETS: ClassVar[dict] = {
+-        "default": frozenset([SpanGroup.JOB]) | CROSS_PROCESS_SPINE,
++        "default": frozenset([JOB]) | CROSS_PROCESS_SPINE,
+         # NOTE: ``per_rollout`` deliberately omits ``job`` so each rollout is its own root
+         # trace with a bounded span count. ``job`` wraps a whole eval run and lives in
+         # ``default`` and ``all``.
+         "per_rollout": frozenset([VERIFY, AGENT, MODEL_CALL]) | CROSS_PROCESS_SPINE,
+-        "all": ALL_GROUPS,
+     }
++
++    @classmethod
++    def resolve(cls, spec: str) -> frozenset:
++        """Resolve a ``span_groups`` spec against every group registered in this process.
++
++        Entries that name nothing registered are dropped rather than raised: the library
++        that owns them may not be imported in this process. nemo-lens logs a warning naming
++        them when the spec is applied in ``setup_telemetry``.
++
++        Raises:
++            RuntimeError: nemo-lens is not installed, so there is nothing to resolve.
++        """
++        try:
++            from nemo.lens.groups import SpanRegistry
++        except ImportError as e:
++            raise RuntimeError(
++                "GymSpanGroup.resolve() requires nemo-lens. Install it with: uv sync --extra telemetry"
++            ) from e
++        return SpanRegistry.resolve(spec)[0]
++
++
++def register_span_groups() -> None:
++    """Declare Gym's groups and presets to nemo-lens. A no-op without nemo-lens.
++
++    Called at import. ``allow_override`` makes it idempotent, so a re-import or a test that
++    cleared the registry can call it again, and silences the shared-name warning for the
++    ``job`` and ``rollout`` groups NeMo-RL also registers.
++    """
++    try:
++        from nemo.lens.groups import SpanRegistry
++    except ImportError:
++        return
++    SpanRegistry.register(
++        NAMESPACE, groups=GymSpanGroup.ALL_GROUPS, presets=GymSpanGroup._PRESETS, allow_override=True
++    )
++
++
++register_span_groups()
+diff --git a/nemo_gym/telemetry/spans.py b/nemo_gym/telemetry/spans.py
+--- a/nemo_gym/telemetry/spans.py
++++ b/nemo_gym/telemetry/spans.py
+@@ -21,7 +21,7 @@ INTERNAL span on a cross-service hop means a backend cannot tell that the agent
+ called the model server, so Jaeger/Tempo/Honeycomb service maps lose the edge and
+ client-vs-server latency attribution stops working.
+ 
+-Gym is pinned to nemo-lens ``b85578fc``, so rather than change lens this module creates
++Gym is pinned to nemo-lens ``b0f977d4``, so rather than change lens this module creates
+ that one span directly against the OTel API. Adding a ``kind`` parameter to
+ ``managed_span`` is the proper fix and is raised as a decision in the PR body; when it
+ lands, delete this module and pass ``kind=`` instead.

@@ -1,0 +1,152 @@
+{
+  "uuid": "ff961006-6a77-5a50-aecf-2360e47862ce",
+  "dataset_id": "multirepo-tasks",
+  "task": "CrossRepo",
+  "task_type": "crossrepo",
+  "language": "go",
+  "test_lang": "go",
+  "user": "trpc-group",
+  "repo": "trpc-agent-go",
+  "github": "https://github.com/trpc-group/trpc-agent-go",
+  "workdir": "trpc-agent-go",
+  "base_ref": "main",
+  "tests_verified": true,
+  "test_extraction_notes": "go_pattern_ok",
+  "problem_statement": "# Configure v1 A2A clients from the Agent Card and advertise the JSON-RPC endpoint the server mounts\n\n## Description\n\nThe v1 A2A integration of trpc-agent-go (the remote A2A agent and the A2A server) has to follow\nthe current trpc-a2a-go v2 API, which the workspace pins at a newer, unreleased commit. The\nmodule files already resolve that commit, so they need no change. Three problems remain.\n\nThe remote A2A agent ignores how an Agent Card says it should be reached. Whether the card is\nsupplied by the caller or discovered from the agent URL, the agent always talks JSON-RPC to the\ncard's primary URL. An agent that publishes an HTTP+JSON interface, or that routes requests by\ntenant, cannot be called correctly, and interfaces that declare an incompatible A2A protocol\nversion are used as if they were compatible.\n\nThe A2A server advertises its JSON-RPC endpoint without the trailing slash that trpc-a2a-go\nmounts for a non-root path. A client that POSTs to the advertised URL is redirected, and the\nredirect turns the POST into a GET.\n\nThe v1 example with retained tasks identifies the task owner from a user ID the caller puts in a\nrequest header, so any caller can look up or list another user's retained tasks.\n\n## Expected Behavior\n\nRemote A2A agent (v1):\n\n- The client is configured from the card's primary interface: the first listed interface whose\n  protocol binding the client supports (JSON-RPC or HTTP+JSON) and whose declared protocol\n  version is compatible with A2A 1.0. That interface's URL, protocol binding and tenant are used\n  for every call. An interface that declares no protocol version is a legacy entry; it is used\n  only when no interface with a compatible declared version qualifies.\n- A declared protocol version is compatible when it is a plain numeric `major.minor` or\n  `major.minor.patch` version whose major and minor numbers match A2A 1.0. Anything else is not\n  compatible. An empty version counts as compatible.\n- When the card lists interfaces but none of them is compatible, creating the agent fails with an\n  error saying that the card has no interface compatible with the A2A protocol version.\n- Client options the caller passes explicitly take precedence over the binding and tenant read\n  from the card.\n- A card without interfaces keeps working as before: its primary URL is used, and the agent URL\n  when the card has none.\n- The caller's card is never modified, including the array that backs its interface list. A\n  signed card (one that carries signatures) is kept exactly as supplied and is what the agent\n  reports as its card. An unsigned card keeps reporting the resolved URL, as today.\n\nA2A server (v1):\n\n- The Agent Card built by the package's card helper advertises the exact JSON-RPC endpoint the\n  server mounts: a path that does not end in `/` (an empty path included) gets one, an escaped\n  path stays escaped, and a query string is kept.\n- The server mounts its JSON-RPC handler at the path of the card's primary URL (the root when\n  there is none), unless the caller configures the endpoint explicitly, so the advertised and the\n  mounted endpoint agree.\n- The server normalizes the card's interfaces on its own copy and never modifies the caller's\n  card. A signed card that this normalization would change is rejected, because its signature\n  would no longer match what is served. A signed card that is already in its final form is\n  accepted.\n- Legacy v0 clients keep working when v0 compatibility is enabled.\n\nRetained-task example (v1):\n\n- The v1 example server and task client in the examples module stop relying on a caller-supplied\n  `X-User-ID` header for retained tasks. With retained tasks enabled, the server authenticates\n  callers by an API key sent in the `X-API-Key` header, maps each key to a trusted user ID, and\n  scopes retained tasks to that user; the task client sends its key the same way. Credentials are\n  configured outside the source code.\n- `examples/a2aagent/v1/README.md` documents how to configure the keys and that every request\n  for a retained task must use a key mapped to the same user.\n\nRequired interface:\n\n- Package `agent/a2aagent/v1` gains `func isCompatibleProtocolVersion(version string) bool`,\n  which reports whether a declared interface protocol version is compatible, by the rule above.\n- Package `server/a2a/v1` gains `func normalizeJSONRPCEndpoint(host string) string`, which\n  returns the endpoint URL a card for `host` advertises: the URL normalized the way the package\n  already normalizes hosts, plus the trailing-slash rule above.\n- The error for a card with no compatible interface contains\n  `no interface compatible with A2A protocol 1.0`.\n- The error for a signed card that needs normalization is exactly\n  `signed agent card requires normalization; provide a card signed with the final served URL`.\n\nThe client options, protocol bindings, interface fields and card normalization this change relies\non are defined in the read-only reference repository `trpc-group/trpc-a2a-go` (its v2 module) at\nits pinned, unreleased commit. Read it before you change the target, to build against the exact\ndefinitions trpc-agent-go depends on.\n\nKeep every Go file you change `gofmt`-formatted and the whole root module building, and run the\ntests of the packages you change before you finish. Do not create, modify or delete test files,\ntest data or fixtures; verify your change with the existing tests.\n\nThe repository is at `trpc-agent-go`, checked out at commit\n`45f287cf7eaf3542db00ff4ba0087ca7d3df45b5`.\n\n---\n\n## Workspace\n\nThe following repositories are pre-installed in your workspace and available for import:\n\n| Repository | Path |\n|---|---|\n| `trpc-group/trpc-agent-go` | `trpc-agent-go` |\n| `trpc-group/trpc-a2a-go` | `trpc-a2a-go` |\n\nConsult `trpc-a2a-go` to determine the exact definitions the target expects. Do not modify anything under that checkout, and do not edit tests or fixtures.\n",
+  "problem_statement_source": "instruction_md",
+  "pr_title": "a2a/v1: align with latest trpc-a2a-go v2",
+  "pr_merged_at": "2026-08-24T11:33:15Z",
+  "license": "Apache-2.0",
+  "extraction_ts": "2026-10-26T00:00:00Z",
+  "harness_stage": "input-bundle",
+  "needs_stages": [
+    "difficulty_band",
+    "human_review"
+  ],
+  "FAIL_TO_PASS": [
+    "agent/a2aagent/v1/a2a_agent_test.go::TestNewDoesNotMutateSuppliedAgentCardInterfaceBackingArray",
+    "agent/a2aagent/v1/a2a_agent_test.go::TestNewPreservesSignedAgentCardPayload",
+    "agent/a2aagent/v1/agent_runtime_test.go::TestNewUsesPrimaryInterfaceBindingAndTenant",
+    "agent/a2aagent/v1/agent_runtime_test.go::TestNewSelectsFirstSupportedInterface",
+    "agent/a2aagent/v1/agent_runtime_test.go::TestNewExplicitClientOptionsOverrideAgentCardBinding",
+    "agent/a2aagent/v1/agent_runtime_test.go::TestNewRejectsIncompatibleProtocolVersions",
+    "agent/a2aagent/v1/agent_runtime_test.go::TestCompatibleProtocolVersion",
+    "server/a2a/v1/options_agent_card_test.go::TestNormalizeJSONRPCEndpoint",
+    "server/a2a/v1/server_mode_test.go::TestServerRoutesPrimarySupportedInterface",
+    "server/a2a/v1/server_mode_test.go::TestServerDoesNotMutateInputAgentCardInterfaces",
+    "server/a2a/v1/server_mode_test.go::TestServerRejectsSignedAgentCardRequiringNormalization",
+    "server/a2a/v1/server_mode_test.go::TestServerAcceptsExactSignedAgentCard",
+    "server/a2a/v1/server_mode_test.go::TestServerKeepsAdvertisedAndMountedJSONRPCEndpointAligned",
+    "server/a2a/v1/server_mode_test.go::TestNewAgentCardAdvertisesExactSubpathEndpoint",
+    "server/a2a/v1/server_mode_test.go::TestNewAgentCardAdvertisesV1JSONRPCInterface"
+  ],
+  "PASS_TO_PASS": [
+    "agent/a2aagent/v1/a2a_agent_test.go::TestRunNonStreamingRequestsNoTaskHistory",
+    "agent/a2aagent/v1/a2a_agent_test.go::TestServerAndAgentRoundTrip",
+    "agent/a2aagent/v1/a2a_agent_test.go::TestProcessStreamingEventsRequiresTaskEnd",
+    "agent/a2aagent/v1/a2a_agent_test.go::TestProcessStreamingEventsAcceptsTaskEnd",
+    "agent/a2aagent/v1/a2a_agent_test.go::TestProcessStreamingEventsAggregatesFileParts",
+    "agent/a2aagent/v1/a2a_agent_test.go::TestProcessStreamingEventsPreservesMixedContentPartOrder",
+    "agent/a2aagent/v1/a2a_agent_test.go::TestProcessStreamingEventsReplacesArtifactSnapshot",
+    "agent/a2aagent/v1/a2a_agent_test.go::TestProcessStreamingEventsPreservesCustomReplacementMessage",
+    "agent/a2aagent/v1/a2a_agent_test.go::TestMarkArtifactReplacementSnapshotMovesExtendedDeltaPayload",
+    "agent/a2aagent/v1/a2a_agent_test.go::TestNewUsesSuppliedAgentCardIdentityAndPrimaryURL",
+    "agent/a2aagent/v1/agent_runtime_test.go::TestNewDiscoversCardAndInstallsDefaultMapper",
+    "agent/a2aagent/v1/agent_runtime_test.go::TestNewDiscoversCardFromPathPrefixWithLegacyFallback",
+    "agent/a2aagent/v1/agent_runtime_test.go::TestRunValidationAndStreamingSelection",
+    "agent/a2aagent/v1/agent_runtime_test.go::TestRunRejectsInvalidRequestOptionBeforeNetwork",
+    "agent/a2aagent/v1/agent_runtime_test.go::TestStreamingSetupAndConverterErrorsBecomeEvents",
+    "agent/a2aagent/v1/agent_runtime_test.go::TestProcessStreamingEventsFlushesAndStopsOnTerminalError",
+    "agent/a2aagent/v1/agent_runtime_test.go::TestProcessStreamingEventsUsesBufferedResponseIDWhenFlushing",
+    "agent/a2aagent/v1/agent_runtime_test.go::TestProcessStreamingEventsFlushesV1ArtifactSnapshot",
+    "agent/a2aagent/v1/agent_runtime_test.go::TestProcessStreamingEventsSnapshotToolCallOwnsText",
+    "agent/a2aagent/v1/agent_runtime_test.go::TestProcessStreamingEventsConverterErrorAndCancellation",
+    "agent/a2aagent/v1/agent_runtime_test.go::TestStreamingLifecycleAndAggregationHelpers",
+    "server/a2a/v1/options_agent_card_test.go::TestAgentCardValidationToolsAndHandler",
+    "server/a2a/v1/options_agent_card_test.go::TestServerContextAuthenticationAndOptions",
+    "server/a2a/v1/options_agent_card_test.go::TestStateDeltaRoundTripAndInvalidInput",
+    "server/a2a/v1/server_mode_test.go::TestNewRequiresRunnerAndAgentCard",
+    "server/a2a/v1/server_mode_test.go::TestMessageProcessorManagerModes",
+    "server/a2a/v1/server_mode_test.go::TestConverterTaskEndStateIsRetained",
+    "server/a2a/v1/server_mode_test.go::TestResponseRewriterRunsBeforeTaskAggregation",
+    "server/a2a/v1/server_mode_test.go::TestResponseRewriterCanEmptyArtifactParts",
+    "server/a2a/v1/server_mode_test.go::TestTaskManagerBuilderPropagatesError",
+    "server/a2a/v1/server_mode_test.go::TestDataPartUsesJSONRepresentation",
+    "server/a2a/v1/server_mode_test.go::TestRunnerClosureBeforeCompletionFailsTask",
+    "server/a2a/v1/server_mode_test.go::TestTerminalAgentErrorFailsTaskByDefault",
+    "test/a2a_server_e2e_test.go::TestA2ARichEventCompatibilityE2E",
+    "test/a2a_task_e2e_test.go::TestA2ARetainingTaskManagerE2E",
+    "test/a2a_task_e2e_test.go::TestA2AStatelessTaskAPIBoundariesE2E",
+    "test/a2a_server_e2e_test.go::TestA2AProtocolVersionMatrixE2E",
+    "test/a2a_task_e2e_test.go::TestA2ARetainedTasksAreScopedByUser"
+  ],
+  "p2p_on_graded_tests": true,
+  "load_bearing_fact": "The fix configures the v1 A2A client through trpc-a2a-go v2's client.WithProtocolBinding and client.WithTenant options (client/options.go) and recognises bindings through protocol.ProtocolBindingJSONRPC and protocol.ProtocolBindingHTTPJSON (protocol package); these were added by trpc-a2a-go commit a12d84a6 (2026-08-06, 'feat: support HTTP+JSON protocol binding') and exist at pin B aed2c1f02f9cb43e8d7eb9bd62f51585fbd2030a (2026-08-13), but not at the previous pin A f4f0b6dd56ad8fecbffcc97eddf8f419988df97b (2026-07-28) nor in any v2 tag on proxy.golang.org before the 2026-08-24 merge (the only v2 versions are v2.0.0-alpha.1/2/3, newest v2.0.0-alpha.3 of 2026-07-22, all pre-releases and all without the symbols). trpc-agent-go pins the v2 module by a go.mod pseudo-version, so with the sibling at pin A or at v2.0.0-alpha.3 the fixed agent/a2aagent/v1/a2a_agent.go fails to compile with `undefined: client.WithProtocolBinding`.",
+  "judge": {
+    "judge_version": "diff-judge-v2.1.0-openai",
+    "rubric_version": "quality-v1.1.0",
+    "provider": "openai",
+    "model": "gpt-6.1-sol",
+    "effort": "high",
+    "max_tokens": 12000,
+    "openai_max_tokens_field": "max_completion_tokens",
+    "openai_reasoning_effort": true,
+    "samples": 1,
+    "council": "majority",
+    "timeout_sec": 600,
+    "max_retries": 2,
+    "prompt_version": "diff-judge-prompt-v2",
+    "judged_targets": [
+      "final_diff"
+    ],
+    "trajectory_targets": [
+      "trajectory",
+      "verification_output"
+    ],
+    "caps": {
+      "tamper_zeroes_quality": true,
+      "build_failure_cap": 0.25
+    },
+    "evidence": {
+      "full_file_max_bytes": 80000,
+      "full_file_max_count": 8,
+      "diff_max_bytes": 400000,
+      "lockfile_globs": [
+        "go.sum",
+        "*.sum",
+        "package-lock.json",
+        "yarn.lock",
+        "Cargo.lock",
+        "poetry.lock",
+        "uv.lock"
+      ],
+      "exclude_full_file_dirs": [
+        "examples",
+        "tutorials",
+        "testdata",
+        "vendor"
+      ]
+    },
+    "bundle": {
+      "fingerprint": "0eca8b74e9f8e6d2",
+      "prose_digest": "d7809791f20bde9bd52eeab4da2970ddf9db1370e625977638bda69965101260",
+      "evidence_version": "fenced-evidence-v2",
+      "editable_repo": "trpc-agent-go",
+      "sibling_repo": "trpc-a2a-go",
+      "sibling_module": "trpc.group/trpc-go/trpc-a2a-go/v2",
+      "note": "computed with the Appendix D recipe of the task-generation prompt over the tests/judge.toml criteria and the solution/TRUTH.md prose"
+    },
+    "reference_paths": [
+      "agent/a2aagent/v1/a2a_agent.go",
+      "examples/a2aagent/v1/README.md",
+      "examples/a2aagent/v1/server/main.go",
+      "examples/a2aagent/v1/taskclient/main.go",
+      "server/a2a/v1/agent_card.go",
+      "server/a2a/v1/server.go"
+    ],
+    "repo_roots": [
+      "/workspace/trpc-a2a-go",
+      "/workspace/trpc-agent-go"
+    ]
+  }
+}

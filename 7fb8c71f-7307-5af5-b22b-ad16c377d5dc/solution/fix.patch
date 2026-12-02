@@ -1,0 +1,1853 @@
+diff --git a/go.mod b/go.mod
+index 44f352b..2a38f00 100644
+--- a/go.mod
++++ b/go.mod
+@@ -3,7 +3,7 @@ module github.com/MaineK00n/vuls2
+ go 1.26
+ 
+ require (
+-	github.com/MaineK00n/vuls-data-update v0.0.0-20260303093643-b8a08531c5a9
++	github.com/MaineK00n/vuls-data-update v0.0.0-20260401073927-36c62680c94a
+ 	github.com/MakeNowJust/heredoc v1.0.0
+ 	github.com/glebarez/sqlite v1.11.0
+ 	github.com/google/go-cmp v0.7.0
+@@ -26,6 +26,7 @@ require (
+ 
+ require (
+ 	filippo.io/edwards25519 v1.1.1 // indirect
++	github.com/MaineK00n/go-microsoft-version v0.0.0-20260325021654-1d9206bdeffc // indirect
+ 	github.com/aquasecurity/go-gem-version v0.0.0-20201115065557-8eed6fe000ce // indirect
+ 	github.com/aquasecurity/go-npm-version v0.0.2 // indirect
+ 	github.com/aquasecurity/go-pep440-version v0.0.1 // indirect
+@@ -54,14 +55,13 @@ require (
+ 	github.com/pandatix/go-cvss v0.6.2 // indirect
+ 	github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec // indirect
+ 	github.com/rivo/uniseg v0.4.7 // indirect
+-	golang.org/x/crypto v0.48.0 // indirect
+-	golang.org/x/exp v0.0.0-20251023183803-a4bb9ffd2546 // indirect
+-	golang.org/x/sys v0.41.0 // indirect
+-	golang.org/x/term v0.40.0 // indirect
+-	golang.org/x/text v0.34.0 // indirect
++	golang.org/x/crypto v0.49.0 // indirect
++	golang.org/x/sys v0.42.0 // indirect
++	golang.org/x/term v0.41.0 // indirect
++	golang.org/x/text v0.35.0 // indirect
+ 	golang.org/x/xerrors v0.0.0-20231012003039-104605ab7028 // indirect
+-	modernc.org/libc v1.67.6 // indirect
++	modernc.org/libc v1.70.0 // indirect
+ 	modernc.org/mathutil v1.7.1 // indirect
+ 	modernc.org/memory v1.11.0 // indirect
+-	modernc.org/sqlite v1.46.1 // indirect
++	modernc.org/sqlite v1.48.0 // indirect
+ )
+diff --git a/go.sum b/go.sum
+index d38f6b8..e154252 100644
+--- a/go.sum
++++ b/go.sum
+@@ -1,8 +1,10 @@
+ filippo.io/edwards25519 v1.1.1 h1:YpjwWWlNmGIDyXOn8zLzqiD+9TyIlPhGFG96P39uBpw=
+ filippo.io/edwards25519 v1.1.1/go.mod h1:BxyFTGdWcka3PhytdK4V28tE5sGfRvvvRV7EaN4VDT4=
+ github.com/BurntSushi/toml v0.3.1/go.mod h1:xHWCNGjB5oqiDr8zfno3MHue2Ht5sIBksp03qcyfWMU=
+-github.com/MaineK00n/vuls-data-update v0.0.0-20260303093643-b8a08531c5a9 h1:+5LYhGv8ezwz/FhFxKa422CzTlQdaESd3Ea8UPjHe44=
+-github.com/MaineK00n/vuls-data-update v0.0.0-20260303093643-b8a08531c5a9/go.mod h1:MFFXVxikF8A9eoUO8ubtTED70swP2/wn47owYcA/9M0=
++github.com/MaineK00n/go-microsoft-version v0.0.0-20260325021654-1d9206bdeffc h1:ZeayjCT6JMMfoL9cS3w1BvBogxRi+I3QmabI8jL7+HQ=
++github.com/MaineK00n/go-microsoft-version v0.0.0-20260325021654-1d9206bdeffc/go.mod h1:GNf+Vhnxk8/pW56jsxAeFCBP0VCgVQlLIJ812UnAj9c=
++github.com/MaineK00n/vuls-data-update v0.0.0-20260401073927-36c62680c94a h1:ST1THL76CHXomu5IayrHlF4i4aGYC4+H61zTCLLC3K4=
++github.com/MaineK00n/vuls-data-update v0.0.0-20260401073927-36c62680c94a/go.mod h1:Z5HwjAz8hxTZIVaaiXfapyD/LB7/wDCHjfmZs7Cz+C0=
+ github.com/MakeNowJust/heredoc v1.0.0 h1:cXCdzVdstXyiTqTvfqk9SDHpKNjxuom+DOlyEeQ4pzQ=
+ github.com/MakeNowJust/heredoc v1.0.0/go.mod h1:mG5amYoWBHf8vpLOuehzbGGw0EHxpZZ6lCpQ4fNJ8LE=
+ github.com/aquasecurity/go-gem-version v0.0.0-20201115065557-8eed6fe000ce h1:QgBRgJvtEOBtUXilDb1MLi1p1MWoyFDXAu5DEUl5nwM=
+@@ -118,25 +120,23 @@ go.etcd.io/bbolt v1.4.3 h1:dEadXpI6G79deX5prL3QRNP6JB8UxVkqo4UPnHaNXJo=
+ go.etcd.io/bbolt v1.4.3/go.mod h1:tKQlpPaYCVFctUIgFKFnAlvbmB3tpy1vkTnDWohtc0E=
+ go.yaml.in/yaml/v3 v3.0.4 h1:tfq32ie2Jv2UxXFdLJdh3jXuOzWiL1fo0bu/FbuKpbc=
+ go.yaml.in/yaml/v3 v3.0.4/go.mod h1:DhzuOOF2ATzADvBadXxruRBLzYTpT36CKvDb3+aBEFg=
+-golang.org/x/crypto v0.48.0 h1:/VRzVqiRSggnhY7gNRxPauEQ5Drw9haKdM0jqfcCFts=
+-golang.org/x/crypto v0.48.0/go.mod h1:r0kV5h3qnFPlQnBSrULhlsRfryS2pmewsg+XfMgkVos=
+-golang.org/x/exp v0.0.0-20251023183803-a4bb9ffd2546 h1:mgKeJMpvi0yx/sU5GsxQ7p6s2wtOnGAHZWCHUM4KGzY=
+-golang.org/x/exp v0.0.0-20251023183803-a4bb9ffd2546/go.mod h1:j/pmGrbnkbPtQfxEe5D0VQhZC6qKbfKifgD0oM7sR70=
+-golang.org/x/mod v0.32.0 h1:9F4d3PHLljb6x//jOyokMv3eX+YDeepZSEo3mFJy93c=
+-golang.org/x/mod v0.32.0/go.mod h1:SgipZ/3h2Ci89DlEtEXWUk/HteuRin+HHhN+WbNhguU=
+-golang.org/x/net v0.51.0 h1:94R/GTO7mt3/4wIKpcR5gkGmRLOuE/2hNGeWq/GBIFo=
+-golang.org/x/net v0.51.0/go.mod h1:aamm+2QF5ogm02fjy5Bb7CQ0WMt1/WVM7FtyaTLlA9Y=
++golang.org/x/crypto v0.49.0 h1:+Ng2ULVvLHnJ/ZFEq4KdcDd/cfjrrjjNSXNzxg0Y4U4=
++golang.org/x/crypto v0.49.0/go.mod h1:ErX4dUh2UM+CFYiXZRTcMpEcN8b/1gxEuv3nODoYtCA=
++golang.org/x/mod v0.33.0 h1:tHFzIWbBifEmbwtGz65eaWyGiGZatSrT9prnU8DbVL8=
++golang.org/x/mod v0.33.0/go.mod h1:swjeQEj+6r7fODbD2cqrnje9PnziFuw4bmLbBZFrQ5w=
++golang.org/x/net v0.52.0 h1:He/TN1l0e4mmR3QqHMT2Xab3Aj3L9qjbhRm78/6jrW0=
++golang.org/x/net v0.52.0/go.mod h1:R1MAz7uMZxVMualyPXb+VaqGSa3LIaUqk0eEt3w36Sw=
+ golang.org/x/sync v0.20.0 h1:e0PTpb7pjO8GAtTs2dQ6jYa5BWYlMuX047Dco/pItO4=
+ golang.org/x/sync v0.20.0/go.mod h1:9xrNwdLfx4jkKbNva9FpL6vEN7evnE43NNNJQ2LF3+0=
+ golang.org/x/sys v0.6.0/go.mod h1:oPkhp1MJrh7nUepCBck5+mAzfO9JrbApNNgaTdGDITg=
+-golang.org/x/sys v0.41.0 h1:Ivj+2Cp/ylzLiEU89QhWblYnOE9zerudt9Ftecq2C6k=
+-golang.org/x/sys v0.41.0/go.mod h1:OgkHotnGiDImocRcuBABYBEXf8A9a87e/uXjp9XT3ks=
+-golang.org/x/term v0.40.0 h1:36e4zGLqU4yhjlmxEaagx2KuYbJq3EwY8K943ZsHcvg=
+-golang.org/x/term v0.40.0/go.mod h1:w2P8uVp06p2iyKKuvXIm7N/y0UCRt3UfJTfZ7oOpglM=
+-golang.org/x/text v0.34.0 h1:oL/Qq0Kdaqxa1KbNeMKwQq0reLCCaFtqu2eNuSeNHbk=
+-golang.org/x/text v0.34.0/go.mod h1:homfLqTYRFyVYemLBFl5GgL/DWEiH5wcsQ5gSh1yziA=
+-golang.org/x/tools v0.41.0 h1:a9b8iMweWG+S0OBnlU36rzLp20z1Rp10w+IY2czHTQc=
+-golang.org/x/tools v0.41.0/go.mod h1:XSY6eDqxVNiYgezAVqqCeihT4j1U2CCsqvH3WhQpnlg=
++golang.org/x/sys v0.42.0 h1:omrd2nAlyT5ESRdCLYdm3+fMfNFE/+Rf4bDIQImRJeo=
++golang.org/x/sys v0.42.0/go.mod h1:4GL1E5IUh+htKOUEOaiffhrAeqysfVGipDYzABqnCmw=
++golang.org/x/term v0.41.0 h1:QCgPso/Q3RTJx2Th4bDLqML4W6iJiaXFq2/ftQF13YU=
++golang.org/x/term v0.41.0/go.mod h1:3pfBgksrReYfZ5lvYM0kSO0LIkAl4Yl2bXOkKP7Ec2A=
++golang.org/x/text v0.35.0 h1:JOVx6vVDFokkpaq1AEptVzLTpDe9KGpj5tR4/X+ybL8=
++golang.org/x/text v0.35.0/go.mod h1:khi/HExzZJ2pGnjenulevKNX1W67CUy0AsXcNubPGCA=
++golang.org/x/tools v0.42.0 h1:uNgphsn75Tdz5Ji2q36v/nsFSfR/9BRFvqhGBaJGd5k=
++golang.org/x/tools v0.42.0/go.mod h1:Ma6lCIwGZvHK6XtgbswSoWroEkhugApmsXyrUmBhfr0=
+ golang.org/x/xerrors v0.0.0-20200804184101-5ec99f83aff1/go.mod h1:I/5z698sn9Ka8TeJc9MKroUUfqBBauWjQqLJ2OPfmY0=
+ golang.org/x/xerrors v0.0.0-20231012003039-104605ab7028 h1:+cNy6SZtPcJQH3LJVLOSmiC7MMxXNOb3PU/VUEz+EhU=
+ golang.org/x/xerrors v0.0.0-20231012003039-104605ab7028/go.mod h1:NDW/Ps6MPRej6fsCIbMTohpP40sJ/P/vI1MoTEGwX90=
+@@ -154,18 +154,18 @@ gorm.io/gorm v1.31.1 h1:7CA8FTFz/gRfgqgpeKIBcervUn3xSyPUmr6B2WXJ7kg=
+ gorm.io/gorm v1.31.1/go.mod h1:XyQVbO2k6YkOis7C2437jSit3SsDK72s7n7rsSHd+Gs=
+ modernc.org/cc/v4 v4.27.1 h1:9W30zRlYrefrDV2JE2O8VDtJ1yPGownxciz5rrbQZis=
+ modernc.org/cc/v4 v4.27.1/go.mod h1:uVtb5OGqUKpoLWhqwNQo/8LwvoiEBLvZXIQ/SmO6mL0=
+-modernc.org/ccgo/v4 v4.30.1 h1:4r4U1J6Fhj98NKfSjnPUN7Ze2c6MnAdL0hWw6+LrJpc=
+-modernc.org/ccgo/v4 v4.30.1/go.mod h1:bIOeI1JL54Utlxn+LwrFyjCx2n2RDiYEaJVSrgdrRfM=
+-modernc.org/fileutil v1.3.40 h1:ZGMswMNc9JOCrcrakF1HrvmergNLAmxOPjizirpfqBA=
+-modernc.org/fileutil v1.3.40/go.mod h1:HxmghZSZVAz/LXcMNwZPA/DRrQZEVP9VX0V4LQGQFOc=
++modernc.org/ccgo/v4 v4.32.0 h1:hjG66bI/kqIPX1b2yT6fr/jt+QedtP2fqojG2VrFuVw=
++modernc.org/ccgo/v4 v4.32.0/go.mod h1:6F08EBCx5uQc38kMGl+0Nm0oWczoo1c7cgpzEry7Uc0=
++modernc.org/fileutil v1.4.0 h1:j6ZzNTftVS054gi281TyLjHPp6CPHr2KCxEXjEbD6SM=
++modernc.org/fileutil v1.4.0/go.mod h1:EqdKFDxiByqxLk8ozOxObDSfcVOv/54xDs/DUHdvCUU=
+ modernc.org/gc/v2 v2.6.5 h1:nyqdV8q46KvTpZlsw66kWqwXRHdjIlJOhG6kxiV/9xI=
+ modernc.org/gc/v2 v2.6.5/go.mod h1:YgIahr1ypgfe7chRuJi2gD7DBQiKSLMPgBQe9oIiito=
+-modernc.org/gc/v3 v3.1.1 h1:k8T3gkXWY9sEiytKhcgyiZ2L0DTyCQ/nvX+LoCljoRE=
+-modernc.org/gc/v3 v3.1.1/go.mod h1:HFK/6AGESC7Ex+EZJhJ2Gni6cTaYpSMmU/cT9RmlfYY=
++modernc.org/gc/v3 v3.1.2 h1:ZtDCnhonXSZexk/AYsegNRV1lJGgaNZJuKjJSWKyEqo=
++modernc.org/gc/v3 v3.1.2/go.mod h1:HFK/6AGESC7Ex+EZJhJ2Gni6cTaYpSMmU/cT9RmlfYY=
+ modernc.org/goabi0 v0.2.0 h1:HvEowk7LxcPd0eq6mVOAEMai46V+i7Jrj13t4AzuNks=
+ modernc.org/goabi0 v0.2.0/go.mod h1:CEFRnnJhKvWT1c1JTI3Avm+tgOWbkOu5oPA8eH8LnMI=
+-modernc.org/libc v1.67.6 h1:eVOQvpModVLKOdT+LvBPjdQqfrZq+pC39BygcT+E7OI=
+-modernc.org/libc v1.67.6/go.mod h1:JAhxUVlolfYDErnwiqaLvUqc8nfb2r6S6slAgZOnaiE=
++modernc.org/libc v1.70.0 h1:U58NawXqXbgpZ/dcdS9kMshu08aiA6b7gusEusqzNkw=
++modernc.org/libc v1.70.0/go.mod h1:OVmxFGP1CI/Z4L3E0Q3Mf1PDE0BucwMkcXjjLntvHJo=
+ modernc.org/mathutil v1.7.1 h1:GCZVGXdaN8gTqB1Mf/usp1Y/hSqgI2vAGGP4jZMCxOU=
+ modernc.org/mathutil v1.7.1/go.mod h1:4p5IwJITfppl0G4sUEDtCr4DthTaT47/N3aT6MhfgJg=
+ modernc.org/memory v1.11.0 h1:o4QC8aMQzmcwCK3t3Ux/ZHmwFPzE6hf2Y5LbkRs+hbI=
+@@ -174,8 +174,8 @@ modernc.org/opt v0.1.4 h1:2kNGMRiUjrp4LcaPuLY2PzUfqM/w9N23quVwhKt5Qm8=
+ modernc.org/opt v0.1.4/go.mod h1:03fq9lsNfvkYSfxrfUhZCWPk1lm4cq4N+Bh//bEtgns=
+ modernc.org/sortutil v1.2.1 h1:+xyoGf15mM3NMlPDnFqrteY07klSFxLElE2PVuWIJ7w=
+ modernc.org/sortutil v1.2.1/go.mod h1:7ZI3a3REbai7gzCLcotuw9AC4VZVpYMjDzETGsSMqJE=
+-modernc.org/sqlite v1.46.1 h1:eFJ2ShBLIEnUWlLy12raN0Z1plqmFX9Qe3rjQTKt6sU=
+-modernc.org/sqlite v1.46.1/go.mod h1:CzbrU2lSB1DKUusvwGz7rqEKIq+NUd8GWuBBZDs9/nA=
++modernc.org/sqlite v1.48.0 h1:ElZyLop3Q2mHYk5IFPPXADejZrlHu7APbpB0sF78bq4=
++modernc.org/sqlite v1.48.0/go.mod h1:hWjRO6Tj/5Ik8ieqxQybiEOUXy0NJFNp2tpvVpKlvig=
+ modernc.org/strutil v1.2.1 h1:UneZBkQA+DX2Rp35KcM69cSsNES9ly8mQWD71HKlOA0=
+ modernc.org/strutil v1.2.1/go.mod h1:EHkiggD70koQxjVdSBM3JKM7k6L0FbGE5eymy9i3B9A=
+ modernc.org/token v1.1.0 h1:Xl7Ap9dKaEs5kLoOQeQmPWevfnk/DM5qcLcYlA8ys6Y=
+diff --git a/pkg/cmd/db/search/search.go b/pkg/cmd/db/search/search.go
+index 84c259c..e64b02b 100644
+--- a/pkg/cmd/db/search/search.go
++++ b/pkg/cmd/db/search/search.go
+@@ -29,6 +29,7 @@ func NewCmd() *cobra.Command {
+ 		newAdvisoryCmd(),
+ 		newVulnerabilityCmd(),
+ 		newPackageCmd(),
++		newKBCmd(),
+ 		newMetadataCmd(),
+ 		newDataSourcesCmd(),
+ 		newEcosystemsCmd(),
+@@ -237,6 +238,48 @@ func newPackageCmd() *cobra.Command {
+ 	return cmd
+ }
+ 
++func newKBCmd() *cobra.Command {
++	options := struct {
++		dbtype      utilflag.DBType
++		dbpath      string
++		datasources []string
++		debug       bool
++	}{
++		dbtype: utilflag.DBTypeBoltDB,
++		dbpath: filepath.Join(utilos.UserCacheDir(), "vuls.db"),
++		debug:  false,
++	}
++
++	cmd := &cobra.Command{
++		Use:   "kb <KB ID>...",
++		Short: "search Microsoft KB data in vuls db",
++		Example: heredoc.Doc(`
++		$ vuls db search kb 5001234
++		$ vuls db search kb 5001234 5005678
++		$ vuls db search kb --datasource microsoft-msuc 5001234
++		`),
++		Args: cobra.MinimumNArgs(1),
++		RunE: func(_ *cobra.Command, args []string) error {
++			ds := make([]sourceTypes.SourceID, 0, len(options.datasources))
++			for _, d := range options.datasources {
++				ds = append(ds, sourceTypes.SourceID(d))
++			}
++			if err := db.SearchKB(args, ds, db.WithDBType(options.dbtype.String()), db.WithDBPath(options.dbpath), db.WithDebug(options.debug)); err != nil {
++				return errors.Wrap(err, "db search")
++			}
++			return nil
++		},
++	}
++
++	cmd.Flags().VarP(&options.dbtype, "dbtype", "", "vuls db type (default: boltdb, accepts: [boltdb, redis, sqlite3, mysql, postgres])")
++	_ = cmd.RegisterFlagCompletionFunc("dbtype", utilflag.DBTypeCompletion)
++	cmd.Flags().StringVarP(&options.dbpath, "dbpath", "", options.dbpath, "vuls db path")
++	cmd.Flags().StringSliceVarP(&options.datasources, "datasource", "", options.datasources, "filter by datasource (e.g., microsoft-msuc, microsoft-bulletin)")
++	cmd.Flags().BoolVarP(&options.debug, "debug", "d", options.debug, "debug mode")
++
++	return cmd
++}
++
+ func newMetadataCmd() *cobra.Command {
+ 	options := struct {
+ 		dbtype utilflag.DBType
+diff --git a/pkg/db/search/search.go b/pkg/db/search/search.go
+index 55e4478..d19ffeb 100644
+--- a/pkg/db/search/search.go
++++ b/pkg/db/search/search.go
+@@ -5,6 +5,7 @@ import (
+ 	"log/slog"
+ 	"os"
+ 	"path/filepath"
++	"slices"
+ 
+ 	"github.com/pkg/errors"
+ 	bolt "go.etcd.io/bbolt"
+@@ -13,6 +14,8 @@ import (
+ 	advisoryContentTypes "github.com/MaineK00n/vuls-data-update/pkg/extract/types/data/advisory/content"
+ 	ecosystemTypes "github.com/MaineK00n/vuls-data-update/pkg/extract/types/data/detection/segment/ecosystem"
+ 	vulnerabilityContentTypes "github.com/MaineK00n/vuls-data-update/pkg/extract/types/data/vulnerability/content"
++	microsoftkbTypes "github.com/MaineK00n/vuls-data-update/pkg/extract/types/microsoftkb"
++	sourceTypes "github.com/MaineK00n/vuls-data-update/pkg/extract/types/source"
+ 	"github.com/MaineK00n/vuls2/pkg/db/session"
+ 	dbTypes "github.com/MaineK00n/vuls2/pkg/db/session/types"
+ 	utilos "github.com/MaineK00n/vuls2/pkg/util/os"
+@@ -503,3 +506,70 @@ func SearchPackage(ecosytem ecosystemTypes.Ecosystem, queries []string, opts ...
+ 
+ 	return nil
+ }
++
++func SearchKB(queries []string, datasources []sourceTypes.SourceID, opts ...Option) error {
++	options := &options{
++		dbtype:      "boltdb",
++		dbpath:      filepath.Join(utilos.UserCacheDir(), "vuls.db"),
++		storageopts: session.StorageOptions{BoltDB: bolt.DefaultOptions},
++		debug:       false,
++	}
++	for _, o := range opts {
++		o.apply(options)
++	}
++
++	s, err := (&session.Config{
++		Type:    options.dbtype,
++		Path:    options.dbpath,
++		Debug:   options.debug,
++		Options: options.storageopts,
++	}).New()
++	if err != nil {
++		return errors.Wrap(err, "new db connection")
++	}
++
++	if err := s.Storage().Open(); err != nil {
++		return errors.Wrap(err, "open db connection")
++	}
++	defer s.Storage().Close()
++
++	slog.Info("Get Metadata")
++	meta, err := s.Storage().GetMetadata()
++	if err != nil || meta == nil {
++		return errors.Wrap(err, "get metadata")
++	}
++	sv, err := session.SchemaVersion(options.dbtype)
++	if err != nil {
++		return errors.Wrap(err, "get schema version")
++	}
++	if meta.SchemaVersion != sv {
++		return errors.Errorf("unexpected schema version. expected: %d, actual: %d", sv, meta.SchemaVersion)
++	}
++
++	slog.Info("Get Microsoft KB", "kb", queries)
++	for _, query := range queries {
++		kb, err := s.Storage().GetMicrosoftKB(query)
++		if err != nil {
++			if errors.Is(err, dbTypes.ErrNotFoundMicrosoftKB) {
++				slog.Warn(err.Error())
++				continue
++			}
++			return errors.Wrap(err, "get microsoft kb")
++		}
++
++		if len(datasources) > 0 {
++			filtered := make(map[sourceTypes.SourceID]microsoftkbTypes.KB, len(kb))
++			for id, v := range kb {
++				if slices.Contains(datasources, id) {
++					filtered[id] = v
++				}
++			}
++			kb = filtered
++		}
++		if err := json.MarshalWrite(os.Stdout, kb); err != nil {
++			return errors.Wrapf(err, "encode kb %s", query)
++		}
++	}
++
++	return nil
++}
+diff --git a/pkg/db/session/internal/boltdb/boltdb.go b/pkg/db/session/internal/boltdb/boltdb.go
+index 615d636..39e7ad7 100644
+--- a/pkg/db/session/internal/boltdb/boltdb.go
++++ b/pkg/db/session/internal/boltdb/boltdb.go
+@@ -20,6 +20,7 @@ import (
+ 	vulnerabilityTypes "github.com/MaineK00n/vuls-data-update/pkg/extract/types/data/vulnerability"
+ 	vulnerabilityContentTypes "github.com/MaineK00n/vuls-data-update/pkg/extract/types/data/vulnerability/content"
+ 	datasourceTypes "github.com/MaineK00n/vuls-data-update/pkg/extract/types/datasource"
++	microsoftkbTypes "github.com/MaineK00n/vuls-data-update/pkg/extract/types/microsoftkb"
+ 	sourceTypes "github.com/MaineK00n/vuls-data-update/pkg/extract/types/source"
+ 	"github.com/MaineK00n/vuls2/pkg/db/session/internal/util"
+ 	dbTypes "github.com/MaineK00n/vuls2/pkg/db/session/types"
+@@ -42,6 +43,8 @@ const (
+ 
+ // boltdb: <ecosystem>:detection:<Root ID> -> map[<Source ID>]criteriaTypes.Criteria
+ 
++// boltdb: microsoft:kb:<KB ID> -> microsoftkbTypes.KB
++
+ // boltdb: datasource:<Source ID> -> datasourceTypes.DataSource
+ 
+ type Config struct {
+@@ -177,6 +180,49 @@ func (c *Connection) Put(root string) error {
+ 			return errors.Wrap(err, "put vulnerability data")
+ 		}
+ 
++		if err := func() error {
++			microsoftkbDir := filepath.Join(root, "microsoftkb")
++			if _, err := os.Stat(microsoftkbDir); err != nil {
++				if os.IsNotExist(err) {
++					return nil
++				}
++				return errors.Wrapf(err, "stat %s", microsoftkbDir)
++			}
++
++			if err := filepath.WalkDir(microsoftkbDir, func(path string, d fs.DirEntry, err error) error {
++				if err != nil {
++					return err
++				}
++
++				if d.IsDir() || filepath.Ext(path) != ".json" {
++					return nil
++				}
++
++				f, err := os.Open(path)
++				if err != nil {
++					return errors.Wrapf(err, "open %s", path)
++				}
++				defer f.Close()
++
++				var kb microsoftkbTypes.KB
++				if err := json.UnmarshalRead(f, &kb); err != nil {
++					return errors.Wrapf(err, "unmarshal %s", path)
++				}
++
++				if err := putMicrosoftKB(tx, kb); err != nil {
++					return errors.Wrap(err, "put microsoft kb")
++				}
++
++				return nil
++			}); err != nil {
++				return errors.Wrapf(err, "walk %s", microsoftkbDir)
++			}
++
++			return nil
++		}(); err != nil {
++			return errors.Wrap(err, "put microsoft kb data")
++		}
++
+ 		if err := func() error {
+ 			f, err := os.Open(filepath.Join(root, "datasource.json"))
+ 			if err != nil {
+@@ -453,6 +499,37 @@ func putDataSource(tx *bolt.Tx, datasource datasourceTypes.DataSource) error {
+ 	return nil
+ }
+ 
++func putMicrosoftKB(tx *bolt.Tx, kb microsoftkbTypes.KB) error {
++	eb, err := tx.CreateBucketIfNotExists([]byte(ecosystemTypes.EcosystemTypeMicrosoft))
++	if err != nil {
++		return errors.Wrapf(err, "create %q if not exists", ecosystemTypes.EcosystemTypeMicrosoft)
++	}
++
++	ekb, err := eb.CreateBucketIfNotExists([]byte("kb"))
++	if err != nil {
++		return errors.Wrapf(err, "create %q if not exists", fmt.Sprintf("%s -> kb", ecosystemTypes.EcosystemTypeMicrosoft))
++	}
++
++	m := make(map[sourceTypes.SourceID]microsoftkbTypes.KB)
++	if bs := ekb.Get([]byte(kb.KBID)); len(bs) > 0 {
++		if err := util.Unmarshal(bs, &m); err != nil {
++			return errors.Wrapf(err, "unmarshal %q", fmt.Sprintf("%s -> kb -> %s", ecosystemTypes.EcosystemTypeMicrosoft, kb.KBID))
++		}
++	}
++	m[kb.DataSource.ID] = kb
++
++	bs, err := util.Marshal(m)
++	if err != nil {
++		return errors.Wrap(err, "marshal microsoft kb")
++	}
++
++	if err := ekb.Put([]byte(kb.KBID), bs); err != nil {
++		return errors.Wrapf(err, "put %q", fmt.Sprintf("%s -> kb -> %s", ecosystemTypes.EcosystemTypeMicrosoft, kb.KBID))
++	}
++
++	return nil
++}
++
+ func (c *Connection) GetRoot(id dataTypes.RootID) (dbTypes.VulnerabilityData, error) {
+ 	var d dbTypes.VulnerabilityData
+ 	if err := c.conn.View(func(tx *bolt.Tx) error {
+@@ -648,6 +725,35 @@ func (c *Connection) GetDetection(ecosystem ecosystemTypes.Ecosystem, rootID dat
+ 	return m, nil
+ }
+ 
++func (c *Connection) GetMicrosoftKB(kbid string) (map[sourceTypes.SourceID]microsoftkbTypes.KB, error) {
++	var m map[sourceTypes.SourceID]microsoftkbTypes.KB
++	if err := c.conn.View(func(tx *bolt.Tx) error {
++		eb := tx.Bucket([]byte(ecosystemTypes.EcosystemTypeMicrosoft))
++		if eb == nil {
++			return errors.Wrapf(dbTypes.ErrNotFoundEcosystem, "%q not found", ecosystemTypes.EcosystemTypeMicrosoft)
++		}
++
++		ekb := eb.Bucket([]byte("kb"))
++		if ekb == nil {
++			return errors.Errorf("%q not found", fmt.Sprintf("%s -> kb", ecosystemTypes.EcosystemTypeMicrosoft))
++		}
++
++		bs := ekb.Get([]byte(kbid))
++		if len(bs) == 0 {
++			return errors.Wrapf(dbTypes.ErrNotFoundMicrosoftKB, "%q not found", fmt.Sprintf("%s -> kb -> %s", ecosystemTypes.EcosystemTypeMicrosoft, kbid))
++		}
++
++		if err := util.Unmarshal(bs, &m); err != nil {
++			return errors.Wrapf(err, "unmarshal %q", fmt.Sprintf("%s -> kb -> %s", ecosystemTypes.EcosystemTypeMicrosoft, kbid))
++		}
++
++		return nil
++	}); err != nil {
++		return nil, errors.WithStack(err)
++	}
++	return m, nil
++}
++
+ func (c *Connection) GetDataSources() ([]datasourceTypes.DataSource, error) {
+ 	var ds []datasourceTypes.DataSource
+ 	if err := c.conn.View(func(tx *bolt.Tx) error {
+diff --git a/pkg/db/session/internal/rdb/rdb.go b/pkg/db/session/internal/rdb/rdb.go
+index 888d747..f78330c 100644
+--- a/pkg/db/session/internal/rdb/rdb.go
++++ b/pkg/db/session/internal/rdb/rdb.go
+@@ -15,6 +15,7 @@ import (
+ 	vulnerabilityTypes "github.com/MaineK00n/vuls-data-update/pkg/extract/types/data/vulnerability"
+ 	vulnerabilityContentTypes "github.com/MaineK00n/vuls-data-update/pkg/extract/types/data/vulnerability/content"
+ 	datasourceTypes "github.com/MaineK00n/vuls-data-update/pkg/extract/types/datasource"
++	microsoftkbTypes "github.com/MaineK00n/vuls-data-update/pkg/extract/types/microsoftkb"
+ 	sourceTypes "github.com/MaineK00n/vuls-data-update/pkg/extract/types/source"
+ 	dbTypes "github.com/MaineK00n/vuls2/pkg/db/session/types"
+ )
+@@ -115,6 +116,10 @@ func (c *Connection) GetDetection(ecosystem ecosystemTypes.Ecosystem, rootID dat
+ 	return nil, errors.New("not implemented yet")
+ }
+ 
++func (c *Connection) GetMicrosoftKB(kbid string) (map[sourceTypes.SourceID]microsoftkbTypes.KB, error) {
++	return nil, errors.New("not implemented yet")
++}
++
+ func (c *Connection) GetDataSources() ([]datasourceTypes.DataSource, error) {
+ 	return nil, errors.New("not implemented yet")
+ }
+diff --git a/pkg/db/session/internal/redis/redis.go b/pkg/db/session/internal/redis/redis.go
+index 044d2fd..29609f3 100644
+--- a/pkg/db/session/internal/redis/redis.go
++++ b/pkg/db/session/internal/redis/redis.go
+@@ -12,6 +12,7 @@ import (
+ 	vulnerabilityTypes "github.com/MaineK00n/vuls-data-update/pkg/extract/types/data/vulnerability"
+ 	vulnerabilityContentTypes "github.com/MaineK00n/vuls-data-update/pkg/extract/types/data/vulnerability/content"
+ 	datasourceTypes "github.com/MaineK00n/vuls-data-update/pkg/extract/types/datasource"
++	microsoftkbTypes "github.com/MaineK00n/vuls-data-update/pkg/extract/types/microsoftkb"
+ 	sourceTypes "github.com/MaineK00n/vuls-data-update/pkg/extract/types/source"
+ 	dbTypes "github.com/MaineK00n/vuls2/pkg/db/session/types"
+ )
+@@ -83,6 +84,10 @@ func (c *Connection) GetDetection(ecosystem ecosystemTypes.Ecosystem, rootID dat
+ 	return nil, errors.New("not implemented yet")
+ }
+ 
++func (c *Connection) GetMicrosoftKB(kbid string) (map[sourceTypes.SourceID]microsoftkbTypes.KB, error) {
++	return nil, errors.New("not implemented yet")
++}
++
+ func (c *Connection) GetDataSources() ([]datasourceTypes.DataSource, error) {
+ 	return nil, errors.New("not implemented yet")
+ }
+diff --git a/pkg/db/session/internal/util/util.go b/pkg/db/session/internal/util/util.go
+index 2f04776..ef68c54 100644
+--- a/pkg/db/session/internal/util/util.go
++++ b/pkg/db/session/internal/util/util.go
+@@ -59,8 +59,12 @@ func WalkCriteria(ca criteriaTypes.Criteria) ([]string, error) {
+ 				return nil, errors.Errorf("unexpected version criterion package type. expected: %q, actual: %q", []vcPackageType.PackageType{vcPackageType.PackageTypeBinary, vcPackageType.PackageTypeSource, vcPackageType.PackageTypeCPE, vcPackageType.PackageTypeLanguage}, cn.Version.Package.Type)
+ 			}
+ 		case criterionTypes.CriterionTypeNoneExist:
++		case criterionTypes.CriterionTypeKB:
++			if cn.KB != nil {
++				pkgs = append(pkgs, cn.KB.Product)
++			}
+ 		default:
+-			return nil, errors.Errorf("unexpected criterion type. expected: %q, actual: %q", []criterionTypes.CriterionType{criterionTypes.CriterionTypeVersion, criterionTypes.CriterionTypeNoneExist}, cn.Type)
++			return nil, errors.Errorf("unexpected criterion type. expected: %q, actual: %q", []criterionTypes.CriterionType{criterionTypes.CriterionTypeVersion, criterionTypes.CriterionTypeNoneExist, criterionTypes.CriterionTypeKB}, cn.Type)
+ 		}
+ 	}
+ 
+diff --git a/pkg/db/session/session.go b/pkg/db/session/session.go
+index 217fa1b..dedea02 100644
+--- a/pkg/db/session/session.go
++++ b/pkg/db/session/session.go
+@@ -18,6 +18,7 @@ import (
+ 	vulnerabilityTypes "github.com/MaineK00n/vuls-data-update/pkg/extract/types/data/vulnerability"
+ 	vulnerabilityContentTypes "github.com/MaineK00n/vuls-data-update/pkg/extract/types/data/vulnerability/content"
+ 	datasourceTypes "github.com/MaineK00n/vuls-data-update/pkg/extract/types/datasource"
++	microsoftkbTypes "github.com/MaineK00n/vuls-data-update/pkg/extract/types/microsoftkb"
+ 	sourceTypes "github.com/MaineK00n/vuls-data-update/pkg/extract/types/source"
+ 	"github.com/MaineK00n/vuls2/pkg/db/session/internal/boltdb"
+ 	"github.com/MaineK00n/vuls2/pkg/db/session/internal/cache"
+@@ -40,6 +41,7 @@ type Storage interface {
+ 	GetEcosystems() ([]ecosystemTypes.Ecosystem, error)
+ 	GetIndex(ecosystemTypes.Ecosystem, string) ([]dataTypes.RootID, error)
+ 	GetDetection(ecosystemTypes.Ecosystem, dataTypes.RootID) (map[sourceTypes.SourceID][]conditionTypes.Condition, error)
++	GetMicrosoftKB(string) (map[sourceTypes.SourceID]microsoftkbTypes.KB, error)
+ 	GetDataSources() ([]datasourceTypes.DataSource, error)
+ 	GetDataSource(sourceTypes.SourceID) (datasourceTypes.DataSource, error)
+ 
+diff --git a/pkg/db/session/types/types.go b/pkg/db/session/types/types.go
+index eddca7c..3c834c8 100644
+--- a/pkg/db/session/types/types.go
++++ b/pkg/db/session/types/types.go
+@@ -26,6 +26,7 @@ var (
+ 	ErrNotFoundEcosystem     = errors.New("ecosystem not found")
+ 	ErrNotFoundIndex         = errors.New("index not found")
+ 	ErrNotFoundDetection     = errors.New("detection not found")
++	ErrNotFoundMicrosoftKB   = errors.New("microsoft kb not found")
+ 	ErrNotFoundDataSource    = errors.New("datasource not found")
+ )
+ 
+diff --git a/pkg/detect/cpe/cpe.go b/pkg/detect/cpe/cpe.go
+index a1389cf..fd6f4ea 100644
+--- a/pkg/detect/cpe/cpe.go
++++ b/pkg/detect/cpe/cpe.go
+@@ -20,6 +20,10 @@ import (
+ )
+ 
+ func Detect(s session.Storage, sr scanTypes.ScanResult, concurrency int) (map[dataTypes.RootID]detectTypes.VulnerabilityDataDetection, error) {
++	if len(sr.CPE) == 0 {
++		return nil, nil
++	}
++
+ 	qm := make(map[string][]int)
+ 	for i, cpe := range sr.CPE {
+ 		wfn, err := naming.UnbindFS(cpe)
+diff --git a/pkg/detect/detect.go b/pkg/detect/detect.go
+index f6c2009..ce32437 100644
+--- a/pkg/detect/detect.go
++++ b/pkg/detect/detect.go
+@@ -216,34 +216,30 @@ func Detect(targets []string, opts ...Option) error {
+ func detect(s *session.Session, sr scanTypes.ScanResult, concurrency int) (detectTypes.DetectResult, error) {
+ 	detected := make(map[dataTypes.RootID]detectTypes.VulnerabilityData)
+ 
+-	if len(sr.OSPackages) > 0 {
+-		m, err := ospkg.Detect(s.Storage(), sr, concurrency)
+-		if err != nil {
+-			return detectTypes.DetectResult{}, errors.Wrap(err, "detect os packages")
+-		}
+-		for rootID, d := range m {
+-			base, ok := detected[rootID]
+-			if !ok {
+-				base = detectTypes.VulnerabilityData{ID: rootID}
+-			}
+-			base.Detections = append(base.Detections, d)
+-			detected[rootID] = base
++	m, err := ospkg.Detect(s.Storage(), sr, concurrency)
++	if err != nil {
++		return detectTypes.DetectResult{}, errors.Wrap(err, "detect os packages")
++	}
++	for rootID, d := range m {
++		base, ok := detected[rootID]
++		if !ok {
++			base = detectTypes.VulnerabilityData{ID: rootID}
+ 		}
++		base.Detections = append(base.Detections, d)
++		detected[rootID] = base
+ 	}
+ 
+-	if len(sr.CPE) > 0 {
+-		m, err := cpe.Detect(s.Storage(), sr, concurrency)
+-		if err != nil {
+-			return detectTypes.DetectResult{}, errors.Wrap(err, "detect cpe")
+-		}
+-		for rootID, d := range m {
+-			base, ok := detected[rootID]
+-			if !ok {
+-				base = detectTypes.VulnerabilityData{ID: rootID}
+-			}
+-			base.Detections = append(base.Detections, d)
+-			detected[rootID] = base
++	m, err = cpe.Detect(s.Storage(), sr, concurrency)
++	if err != nil {
++		return detectTypes.DetectResult{}, errors.Wrap(err, "detect cpe")
++	}
++	for rootID, d := range m {
++		base, ok := detected[rootID]
++		if !ok {
++			base = detectTypes.VulnerabilityData{ID: rootID}
+ 		}
++		base.Detections = append(base.Detections, d)
++		detected[rootID] = base
+ 	}
+ 
+ 	for rootID, base := range detected {
+diff --git a/pkg/detect/ospkg/base/base.go b/pkg/detect/ospkg/base/base.go
+new file mode 100644
+index 0000000..b7d8e5c
+--- /dev/null
++++ b/pkg/detect/ospkg/base/base.go
+@@ -0,0 +1,457 @@
++package base
++
++import (
++	"fmt"
++	"maps"
++	"slices"
++	"strconv"
++	"strings"
++
++	"github.com/pkg/errors"
++
++	dataTypes "github.com/MaineK00n/vuls-data-update/pkg/extract/types/data"
++	criterionTypes "github.com/MaineK00n/vuls-data-update/pkg/extract/types/data/detection/condition/criteria/criterion"
++	necTypes "github.com/MaineK00n/vuls-data-update/pkg/extract/types/data/detection/condition/criteria/criterion/noneexistcriterion"
++	necBinaryPackageTypes "github.com/MaineK00n/vuls-data-update/pkg/extract/types/data/detection/condition/criteria/criterion/noneexistcriterion/binary"
++	necSourcePackageTypes "github.com/MaineK00n/vuls-data-update/pkg/extract/types/data/detection/condition/criteria/criterion/noneexistcriterion/source"
++	vcTypes "github.com/MaineK00n/vuls-data-update/pkg/extract/types/data/detection/condition/criteria/criterion/versioncriterion"
++	ecosystemTypes "github.com/MaineK00n/vuls-data-update/pkg/extract/types/data/detection/segment/ecosystem"
++	"github.com/MaineK00n/vuls2/pkg/db/session"
++	detectTypes "github.com/MaineK00n/vuls2/pkg/detect/types"
++	"github.com/MaineK00n/vuls2/pkg/detect/util"
++	scanTypes "github.com/MaineK00n/vuls2/pkg/scan/types"
++)
++
++func Detect(s session.Storage, ecosystem ecosystemTypes.Ecosystem, sr scanTypes.ScanResult, concurrency int) (map[dataTypes.RootID]detectTypes.VulnerabilityDataDetection, error) {
++	vcpkgs := make([]vcTypes.Query, 0, len(sr.OSPackages))
++	vcm := make(map[string][]int)
++	var necq necTypes.Query
++	for i, p := range sr.OSPackages {
++		converted, err := convertVCQueryPackage(sr.Family, p)
++		if err != nil {
++			return nil, errors.Wrap(err, "convert version criterion package")
++		}
++		vcpkgs = append(vcpkgs, converted)
++
++		if converted.Binary != nil && !slices.Contains(vcm[converted.Binary.Name], i) {
++			vcm[converted.Binary.Name] = append(vcm[converted.Binary.Name], i)
++		}
++		if converted.Source != nil && !slices.Contains(vcm[converted.Source.Name], i) {
++			vcm[converted.Source.Name] = append(vcm[converted.Source.Name], i)
++		}
++
++		if converted.Binary != nil && !slices.ContainsFunc(necq.Binaries, func(q necBinaryPackageTypes.Query) bool {
++			return q.Name == converted.Binary.Name && q.Arch == converted.Binary.Arch && slices.Equal(q.Repositories, converted.Binary.Repositories)
++		}) {
++			necq.Binaries = append(necq.Binaries, necBinaryPackageTypes.Query{
++				Name:         converted.Binary.Name,
++				Arch:         converted.Binary.Arch,
++				Repositories: converted.Binary.Repositories,
++			})
++		}
++		if converted.Source != nil && !slices.ContainsFunc(necq.Sources, func(q necSourcePackageTypes.Query) bool {
++			return q.Name == converted.Source.Name && slices.Equal(q.Repositories, converted.Source.Repositories)
++		}) {
++			necq.Sources = append(necq.Sources, necSourcePackageTypes.Query{
++				Name:         converted.Source.Name,
++				Repositories: converted.Source.Repositories,
++			})
++		}
++	}
++
++	dm, err := util.Detect(s, ecosystem, slices.Collect(maps.Keys(vcm)), func(rootID dataTypes.RootID, queries []string) util.Request {
++		var (
++			qs    []vcTypes.Query
++			idxes []int
++		)
++		for _, q := range queries {
++			for _, idx := range vcm[q] {
++				qs = append(qs, vcpkgs[idx])
++			}
++			idxes = append(idxes, vcm[q]...)
++		}
++
++		return util.Request{
++			RootID: rootID,
++			Query: criterionTypes.Query{
++				Version:   qs,
++				NoneExist: &necq,
++			},
++			Indexes: idxes,
++		}
++	}, concurrency)
++	if err != nil {
++		return nil, errors.Wrap(err, "detect")
++	}
++	return dm, nil
++}
++
++func convertVCQueryPackage(family ecosystemTypes.Ecosystem, p scanTypes.OSPackage) (vcTypes.Query, error) {
++	pnfn := func(pkgname, modularitylabel string) (string, error) {
++		if pkgname == "" {
++			return "", errors.New("name is empty")
++		}
++		if modularitylabel != "" {
++			lhs, _, _ := strings.Cut(modularitylabel, "/")
++			ss := strings.Split(lhs, ":")
++			if len(ss) < 2 {
++				return "", errors.Errorf("unexpected modularitylabel format. expected: %q, actual: %q", "NAME:STREAM(:VERSION:CONTEXT:ARCH/PROFILE)", modularitylabel)
++			}
++			return fmt.Sprintf("%s:%s::%s", ss[0], ss[1], pkgname), nil
++		}
++		return pkgname, nil
++	}
++
++	pvfn := func(epoch *int, version, release string) (string, error) {
++		if version == "" {
++			return "", errors.New("version is empty")
++		}
++
++		var sb strings.Builder
++		if epoch != nil {
++			if _, err := fmt.Fprintf(&sb, "%d:", *epoch); err != nil {
++				return "", errors.Wrap(err, "append epoch")
++			}
++		}
++		if _, err := sb.WriteString(version); err != nil {
++			return "", errors.Wrap(err, "append version")
++		}
++		if release != "" {
++			if _, err := fmt.Fprintf(&sb, "-%s", release); err != nil {
++				return "", errors.Wrap(err, "append release")
++			}
++		}
++		return sb.String(), nil
++	}
++
++	bn, bv, err := func() (string, string, error) {
++		bn, err := pnfn(p.Name, p.ModularityLabel)
++		if err != nil {
++			return "", "", errors.Wrap(err, "form binary package name")
++		}
++
++		bv, err := pvfn(p.Epoch, p.Version, p.Release)
++		if err != nil {
++			return "", "", errors.Wrap(err, "form binary package version")
++		}
++
++		return bn, bv, nil
++	}()
++	if err != nil {
++		return vcTypes.Query{}, errors.Wrap(err, "form binary package")
++	}
++
++	sn, sv, err := func() (string, string, error) {
++		switch family {
++		case ecosystemTypes.EcosystemTypeRedHat, ecosystemTypes.EcosystemTypeCentOS:
++			// TODO: Theoretically, we should check non-emptiness of p.SrcVersion here too. However, for workaround
++			// in RHEL oval v2 -> vex transition, we accept empty SrcVersion and skip validation at the moment.
++			// This switch MUST BE removed soon.
++			if p.SrcName == "" {
++				return "", "", nil
++			}
++			sn, err := pnfn(p.SrcName, p.ModularityLabel)
++			if err != nil {
++				return "", "", errors.Wrap(err, "form source package name")
++			}
++
++			if p.SrcVersion == "" {
++				return sn, "", nil
++			}
++			sv, err := pvfn(p.SrcEpoch, p.SrcVersion, p.SrcRelease)
++			if err != nil {
++				return "", "", errors.Wrap(err, "form source package version")
++			}
++
++			return sn, sv, nil
++		case ecosystemTypes.EcosystemTypeDebian:
++			if p.SrcName == "" || p.SrcVersion == "" {
++				return "", "", nil
++			}
++
++			n := p.SrcName
++			e, v, r := p.SrcEpoch, p.SrcVersion, p.SrcRelease
++			if isKernelPackage(family, p.SrcName) {
++				n = rename(family, p.SrcName)
++				e, v, r = p.Epoch, p.Version, p.Release
++			}
++
++			sn, err := pnfn(n, "")
++			if err != nil {
++				return "", "", errors.Wrap(err, "form source package name")
++			}
++
++			sv, err := pvfn(e, v, r)
++			if err != nil {
++				return "", "", errors.Wrap(err, "form source package version")
++			}
++
++			return sn, sv, nil
++		case ecosystemTypes.EcosystemTypeUbuntu:
++			if p.SrcName == "" || p.SrcVersion == "" {
++				return "", "", nil
++			}
++
++			n := p.SrcName
++			if isKernelPackage(family, p.SrcName) {
++				n = rename(family, p.SrcName)
++			}
++
++			sn, err := pnfn(n, "")
++			if err != nil {
++				return "", "", errors.Wrap(err, "form source package name")
++			}
++
++			sv, err := pvfn(p.SrcEpoch, p.SrcVersion, p.SrcRelease)
++			if err != nil {
++				return "", "", errors.Wrap(err, "form source package version")
++			}
++
++			return sn, sv, nil
++		default:
++			if p.SrcName == "" || p.SrcVersion == "" {
++				return "", "", nil
++			}
++
++			sn, err := pnfn(p.SrcName, p.ModularityLabel)
++			if err != nil {
++				return "", "", errors.Wrap(err, "form source package name")
++			}
++
++			sv, err := pvfn(p.SrcEpoch, p.SrcVersion, p.SrcRelease)
++			if err != nil {
++				return "", "", errors.Wrap(err, "form source package version")
++			}
++
++			return sn, sv, nil
++		}
++	}()
++	if err != nil {
++		return vcTypes.Query{}, errors.Wrap(err, "form source package")
++	}
++
++	return vcTypes.Query{
++		Binary: &vcTypes.QueryBinary{
++			Family:  family,
++			Name:    bn,
++			Version: bv,
++			Arch:    p.Arch,
++			Repositories: func() []string {
++				if p.Repository != "" {
++					return []string{p.Repository}
++				}
++				return nil
++			}(),
++		},
++		Source: func() *vcTypes.QuerySource {
++			switch family {
++			case ecosystemTypes.EcosystemTypeRedHat, ecosystemTypes.EcosystemTypeCentOS:
++				// TODO: This switch should also be removed soon as well as the above one.
++				if sn == "" {
++					return nil
++				}
++				return &vcTypes.QuerySource{
++					Family:  family,
++					Name:    sn,
++					Version: sv,
++					Repositories: func() []string {
++						if p.Repository != "" {
++							return []string{p.Repository}
++						}
++						return nil
++					}(),
++				}
++			default:
++				if sn == "" || sv == "" {
++					return nil
++				}
++				return &vcTypes.QuerySource{
++					Family:  family,
++					Name:    sn,
++					Version: sv,
++					Repositories: func() []string {
++						if p.Repository != "" {
++							return []string{p.Repository}
++						}
++						return nil
++					}(),
++				}
++			}
++		}(),
++	}, nil
++}
++
++func rename(family ecosystemTypes.Ecosystem, name string) string {
++	switch family {
++	case ecosystemTypes.EcosystemTypeDebian:
++		if !strings.HasPrefix(name, "linux-") {
++			return name
++		}
++		return strings.NewReplacer("linux-signed", "linux", "linux-latest", "linux", "-amd64", "", "-arm64", "", "-i386", "").Replace(name)
++	case ecosystemTypes.EcosystemTypeUbuntu:
++		if !strings.HasPrefix(name, "linux-") {
++			return name
++		}
++		return strings.NewReplacer("linux-signed", "linux", "linux-meta", "linux").Replace(name)
++	default:
++		return name
++	}
++}
++
++func isKernelPackage(family ecosystemTypes.Ecosystem, name string) bool {
++	switch family {
++	case ecosystemTypes.EcosystemTypeDebian:
++		switch ss := strings.Split(rename(family, name), "-"); len(ss) {
++		case 1:
++			return ss[0] == "linux"
++		case 2:
++			if ss[0] != "linux" {
++				return false
++			}
++			switch ss[1] {
++			case "grsec":
++				return true
++			default:
++				_, err := strconv.ParseFloat(ss[1], 64)
++				return err == nil
++			}
++		default:
++			return false
++		}
++	case ecosystemTypes.EcosystemTypeUbuntu:
++		switch ss := strings.Split(rename(family, name), "-"); len(ss) {
++		case 1:
++			return ss[0] == "linux"
++		case 2:
++			if ss[0] != "linux" {
++				return false
++			}
++			switch ss[1] {
++			case "armadaxp", "mako", "manta", "flo", "goldfish", "joule", "raspi", "raspi2", "snapdragon", "allwinner", "aws", "azure", "bluefield", "dell300x", "gcp", "gke", "gkeop", "ibm", "iot", "laptop", "lowlatency", "kvm", "nvidia", "oem", "oracle", "euclid", "hwe", "riscv", "starfive", "realtime", "mtk":
++				return true
++			default:
++				_, err := strconv.ParseFloat(ss[1], 64)
++				return err == nil
++			}
++		case 3:
++			if ss[0] != "linux" {
++				return false
++			}
++			switch ss[1] {
++			case "ti":
++				return ss[2] == "omap4"
++			case "raspi", "raspi2", "allwinner", "gke", "gkeop", "ibm", "oracle", "riscv", "starfive":
++				_, err := strconv.ParseFloat(ss[2], 64)
++				return err == nil
++			case "aws":
++				switch ss[2] {
++				case "hwe", "edge":
++					return true
++				default:
++					_, err := strconv.ParseFloat(ss[2], 64)
++					return err == nil
++				}
++			case "azure":
++				switch ss[2] {
++				case "cvm", "fde", "edge":
++					return true
++				default:
++					_, err := strconv.ParseFloat(ss[2], 64)
++					return err == nil
++				}
++			case "gcp":
++				switch ss[2] {
++				case "edge":
++					return true
++				default:
++					_, err := strconv.ParseFloat(ss[2], 64)
++					return err == nil
++				}
++			case "intel":
++				switch ss[2] {
++				case "iotg", "opt":
++					return true
++				default:
++					_, err := strconv.ParseFloat(ss[2], 64)
++					return err == nil
++				}
++			case "oem":
++				switch ss[2] {
++				case "osp1":
++					return true
++				default:
++					_, err := strconv.ParseFloat(ss[2], 64)
++					return err == nil
++				}
++			case "lts":
++				switch ss[2] {
++				case "utopic", "vivid", "wily", "xenial":
++					return true
++				default:
++					return false
++				}
++			case "hwe":
++				switch ss[2] {
++				case "edge":
++					return true
++				default:
++					_, err := strconv.ParseFloat(ss[2], 64)
++					return err == nil
++				}
++			case "xilinx":
++				return ss[2] == "zynqmp"
++			case "nvidia":
++				switch ss[2] {
++				case "tegra":
++					return true
++				default:
++					_, err := strconv.ParseFloat(ss[2], 64)
++					return err == nil
++				}
++			default:
++				return false
++			}
++		case 4:
++			if ss[0] != "linux" {
++				return false
++			}
++			switch ss[1] {
++			case "azure":
++				if ss[2] != "fde" {
++					return false
++				}
++				_, err := strconv.ParseFloat(ss[3], 64)
++				return err == nil
++			case "intel":
++				if ss[2] != "iotg" {
++					return false
++				}
++				_, err := strconv.ParseFloat(ss[3], 64)
++				return err == nil
++			case "lowlatency":
++				if ss[2] != "hwe" {
++					return false
++				}
++				_, err := strconv.ParseFloat(ss[3], 64)
++				return err == nil
++			case "nvidia":
++				if ss[2] != "tegra" {
++					return false
++				}
++				switch ss[3] {
++				case "igx":
++					return true
++				default:
++					_, err := strconv.ParseFloat(ss[3], 64)
++					return err == nil
++				}
++			default:
++				return false
++			}
++		default:
++			return false
++		}
++	default:
++		return false
++	}
++}
+diff --git a/pkg/detect/ospkg/microsoft/microsoft.go b/pkg/detect/ospkg/microsoft/microsoft.go
+new file mode 100644
+index 0000000..8b69984
+--- /dev/null
++++ b/pkg/detect/ospkg/microsoft/microsoft.go
+@@ -0,0 +1,242 @@
++package microsoft
++
++import (
++	"fmt"
++	"maps"
++	"regexp"
++	"slices"
++	"strings"
++
++	"github.com/pkg/errors"
++
++	dataTypes "github.com/MaineK00n/vuls-data-update/pkg/extract/types/data"
++	criterionTypes "github.com/MaineK00n/vuls-data-update/pkg/extract/types/data/detection/condition/criteria/criterion"
++	kbcTypes "github.com/MaineK00n/vuls-data-update/pkg/extract/types/data/detection/condition/criteria/criterion/kbcriterion"
++	vcTypes "github.com/MaineK00n/vuls-data-update/pkg/extract/types/data/detection/condition/criteria/criterion/versioncriterion"
++	ecosystemTypes "github.com/MaineK00n/vuls-data-update/pkg/extract/types/data/detection/segment/ecosystem"
++	"github.com/MaineK00n/vuls2/pkg/db/session"
++	dbTypes "github.com/MaineK00n/vuls2/pkg/db/session/types"
++	detectTypes "github.com/MaineK00n/vuls2/pkg/detect/types"
++	"github.com/MaineK00n/vuls2/pkg/detect/util"
++	scanTypes "github.com/MaineK00n/vuls2/pkg/scan/types"
++)
++
++func Detect(s session.Storage, ecosystem ecosystemTypes.Ecosystem, sr scanTypes.ScanResult, concurrency int) (map[dataTypes.RootID]detectTypes.VulnerabilityDataDetection, error) {
++	// Collect product names as index keys from installed packages and KB data.
++	vcm := make(map[string][]int)
++
++	// Build version queries from OS packages.
++	// NOTE: Callers must include the OS release as a synthetic OSPackage
++	// (Name=Release, Version=Kernel.Version) for kernel-version-based detection to work.
++	var vcpkgs []vcTypes.Query
++	// Maps each vcpkgs entry to its corresponding sr.OSPackages index.
++	var vcpkgToOSIdx []int
++
++	for i, p := range sr.OSPackages {
++		if p.Name == "" || p.Version == "" {
++			continue
++		}
++
++		// Normalize scan-reported package names to CVRF product names.
++		names := normalizeMicrosoftPackageName(p.Name, sr.Release)
++		if len(names) == 0 {
++			// No mapping found; use the original name as-is.
++			names = []string{p.Name}
++		}
++		for _, name := range names {
++			vcm[name] = append(vcm[name], len(vcpkgs))
++			vcpkgs = append(vcpkgs, vcTypes.Query{
++				Binary: &vcTypes.QueryBinary{
++					Name:    name,
++					Version: p.Version,
++				},
++			})
++			vcpkgToOSIdx = append(vcpkgToOSIdx, i)
++		}
++	}
++
++	for _, kbid := range append(sr.MicrosoftKB.Applied, sr.MicrosoftKB.Unapplied...) {
++		m, err := s.GetMicrosoftKB(kbid)
++		if err != nil {
++			if errors.Is(err, dbTypes.ErrNotFoundMicrosoftKB) {
++				continue
++			}
++			return nil, errors.Wrapf(err, "get microsoft kb %s", kbid)
++		}
++		for _, kb := range m {
++			for _, p := range kb.Products {
++				if !filterMicrosoftKBProduct(p, sr.Release) {
++					continue
++				}
++				if vcm[p] == nil {
++					vcm[p] = nil
++				}
++			}
++		}
++	}
++
++	unappliedKBs, err := computeUnappliedKBs(s, sr.MicrosoftKB.Applied, sr.MicrosoftKB.Unapplied)
++	if err != nil {
++		return nil, errors.Wrap(err, "compute unapplied KBs")
++	}
++
++	dm, err := util.Detect(s, ecosystem, slices.Collect(maps.Keys(vcm)), func(rootID dataTypes.RootID, queries []string) util.Request {
++		var (
++			qs    []vcTypes.Query
++			idxes []int
++		)
++		for _, q := range queries {
++			for _, idx := range vcm[q] {
++				qs = append(qs, vcpkgs[idx])
++				idxes = append(idxes, vcpkgToOSIdx[idx])
++			}
++		}
++
++		query := criterionTypes.Query{
++			Version: qs,
++		}
++		if len(unappliedKBs) > 0 {
++			query.KB = &kbcTypes.Query{UnappliedKBs: unappliedKBs}
++		}
++
++		return util.Request{
++			RootID:  rootID,
++			Query:   query,
++			Indexes: idxes,
++		}
++	}, concurrency)
++	if err != nil {
++		return nil, errors.Wrap(err, "detect")
++	}
++	return dm, nil
++}
++
++func computeUnappliedKBs(s session.Storage, applied []string, unapplied []string) ([]string, error) {
++	appliedSet := make(map[string]struct{}, len(applied))
++	for _, kb := range applied {
++		appliedSet[kb] = struct{}{}
++	}
++
++	// Collect all reachable KBs by traversing SupersededBy chains forward
++	// from both Applied and Unapplied. Any discovered KB not in Applied is unapplied.
++	visited := make(map[string]struct{})
++	unappliedSet := make(map[string]struct{})
++
++	var walk func(kbid string) error
++	walk = func(kbid string) error {
++		if _, ok := visited[kbid]; ok {
++			return nil
++		}
++		visited[kbid] = struct{}{}
++
++		if _, ok := appliedSet[kbid]; !ok {
++			unappliedSet[kbid] = struct{}{}
++		}
++
++		m, err := s.GetMicrosoftKB(kbid)
++		if err != nil {
++			if errors.Is(err, dbTypes.ErrNotFoundMicrosoftKB) {
++				return nil
++			}
++			return errors.Wrapf(err, "get microsoft kb %s", kbid)
++		}
++
++		for _, kb := range m {
++			for _, sup := range kb.SupersededBy {
++				if sup.KBID == "" {
++					continue
++				}
++				if err := walk(sup.KBID); err != nil {
++					return err
++				}
++			}
++			for _, u := range kb.Updates {
++				for _, sup := range u.SupersededBy {
++					if sup.KBID == "" {
++						continue
++					}
++					if err := walk(sup.KBID); err != nil {
++						return err
++					}
++				}
++			}
++		}
++
++		return nil
++	}
++
++	for _, kbid := range applied {
++		if err := walk(kbid); err != nil {
++			return nil, errors.Wrapf(err, "walk supersession chain from applied KB: %s", kbid)
++		}
++	}
++	for _, kbid := range unapplied {
++		if err := walk(kbid); err != nil {
++			return nil, errors.Wrapf(err, "walk supersession chain from unapplied KB: %s", kbid)
++		}
++	}
++
++	return slices.Collect(maps.Keys(unappliedSet)), nil
++}
++
++func normalizeMicrosoftPackageName(name, release string) []string {
++	for _, r := range microsoftPackageNameRules {
++		if r.pattern.MatchString(name) {
++			return r.normalize(name, release)
++		}
++	}
++	return nil
++}
++
++type normalizeRule struct {
++	pattern   *regexp.Regexp
++	normalize func(name, release string) []string
++}
++
++var microsoftPackageNameRules = []normalizeRule{
++	{
++		pattern: regexp.MustCompile(`(?i)^Microsoft Edge$`),
++		normalize: func(_, release string) []string {
++			names := []string{
++				"Microsoft Edge (Chromium-based)",
++			}
++			if release != "" {
++				names = append(names,
++					fmt.Sprintf("Microsoft Edge (Chromium-based) in IE Mode on %s", release),
++					fmt.Sprintf("Microsoft Edge (EdgeHTML-based) on %s", release),
++				)
++			}
++			return names
++		},
++	},
++	{
++		pattern: regexp.MustCompile(`(?i)^Microsoft Visual Studio Code`),
++		normalize: func(_, _ string) []string {
++			return []string{"Visual Studio Code"}
++		},
++	},
++	{
++		pattern: regexp.MustCompile(`(?i)^Microsoft Teams$`),
++		normalize: func(_, _ string) []string {
++			return []string{"Microsoft Teams", "Microsoft Teams for Desktop"}
++		},
++	},
++}
++
++func filterMicrosoftKBProduct(product, release string) bool {
++	suffix := extractOSSuffix(product)
++	if suffix == "" {
++		return true
++	}
++	return release == "" || suffix == release
++}
++
++func extractOSSuffix(product string) string {
++	if _, after, ok := strings.Cut(product, " installed on "); ok {
++		return after
++	}
++	if _, after, ok := strings.Cut(product, " on "); ok {
++		return after
++	}
++	return ""
++}
+diff --git a/pkg/detect/ospkg/ospkg.go b/pkg/detect/ospkg/ospkg.go
+index b507f94..44fc9c8 100644
+--- a/pkg/detect/ospkg/ospkg.go
++++ b/pkg/detect/ospkg/ospkg.go
+@@ -1,24 +1,14 @@
+ package ospkg
+ 
+ import (
+-	"fmt"
+-	"maps"
+-	"slices"
+-	"strconv"
+-	"strings"
+-
+ 	"github.com/pkg/errors"
+ 
+ 	dataTypes "github.com/MaineK00n/vuls-data-update/pkg/extract/types/data"
+-	criterionTypes "github.com/MaineK00n/vuls-data-update/pkg/extract/types/data/detection/condition/criteria/criterion"
+-	necTypes "github.com/MaineK00n/vuls-data-update/pkg/extract/types/data/detection/condition/criteria/criterion/noneexistcriterion"
+-	necBinaryPackageTypes "github.com/MaineK00n/vuls-data-update/pkg/extract/types/data/detection/condition/criteria/criterion/noneexistcriterion/binary"
+-	necSourcePackageTypes "github.com/MaineK00n/vuls-data-update/pkg/extract/types/data/detection/condition/criteria/criterion/noneexistcriterion/source"
+-	vcTypes "github.com/MaineK00n/vuls-data-update/pkg/extract/types/data/detection/condition/criteria/criterion/versioncriterion"
+ 	ecosystemTypes "github.com/MaineK00n/vuls-data-update/pkg/extract/types/data/detection/segment/ecosystem"
+ 	"github.com/MaineK00n/vuls2/pkg/db/session"
++	"github.com/MaineK00n/vuls2/pkg/detect/ospkg/base"
++	"github.com/MaineK00n/vuls2/pkg/detect/ospkg/microsoft"
+ 	detectTypes "github.com/MaineK00n/vuls2/pkg/detect/types"
+-	"github.com/MaineK00n/vuls2/pkg/detect/util"
+ 	scanTypes "github.com/MaineK00n/vuls2/pkg/scan/types"
+ )
+ 
+@@ -28,434 +18,10 @@ func Detect(s session.Storage, sr scanTypes.ScanResult, concurrency int) (map[da
+ 		return nil, errors.Wrapf(err, "get ecosystem. family: %s, release: %s", sr.Family, sr.Release)
+ 	}
+ 
+-	vcpkgs := make([]vcTypes.Query, 0, len(sr.OSPackages))
+-	vcm := make(map[string][]int)
+-	var necq necTypes.Query
+-	for i, p := range sr.OSPackages {
+-		converted, err := convertVCQueryPackage(sr.Family, p)
+-		if err != nil {
+-			return nil, errors.Wrap(err, "convert version criterion package")
+-		}
+-		vcpkgs = append(vcpkgs, converted)
+-
+-		if converted.Binary != nil && !slices.Contains(vcm[converted.Binary.Name], i) {
+-			vcm[converted.Binary.Name] = append(vcm[converted.Binary.Name], i)
+-		}
+-		if converted.Source != nil && !slices.Contains(vcm[converted.Source.Name], i) {
+-			vcm[converted.Source.Name] = append(vcm[converted.Source.Name], i)
+-		}
+-
+-		if converted.Binary != nil && !slices.ContainsFunc(necq.Binaries, func(q necBinaryPackageTypes.Query) bool {
+-			return q.Name == converted.Binary.Name && q.Arch == converted.Binary.Arch && slices.Equal(q.Repositories, converted.Binary.Repositories)
+-		}) {
+-			necq.Binaries = append(necq.Binaries, necBinaryPackageTypes.Query{
+-				Name:         converted.Binary.Name,
+-				Arch:         converted.Binary.Arch,
+-				Repositories: converted.Binary.Repositories,
+-			})
+-		}
+-		if converted.Source != nil && !slices.ContainsFunc(necq.Sources, func(q necSourcePackageTypes.Query) bool {
+-			return q.Name == converted.Source.Name && slices.Equal(q.Repositories, converted.Source.Repositories)
+-		}) {
+-			necq.Sources = append(necq.Sources, necSourcePackageTypes.Query{
+-				Name:         converted.Source.Name,
+-				Repositories: converted.Source.Repositories,
+-			})
+-		}
+-	}
+-
+-	dm, err := util.Detect(s, ecosystem, slices.Collect(maps.Keys(vcm)), func(rootID dataTypes.RootID, queries []string) util.Request {
+-		var (
+-			qs    []vcTypes.Query
+-			idxes []int
+-		)
+-		for _, q := range queries {
+-			for _, idx := range vcm[q] {
+-				qs = append(qs, vcpkgs[idx])
+-			}
+-			idxes = append(idxes, vcm[q]...)
+-		}
+-		return util.Request{
+-			RootID: rootID,
+-			Query: criterionTypes.Query{
+-				Version:   qs,
+-				NoneExist: &necq,
+-			},
+-			Indexes: idxes,
+-		}
+-	}, concurrency)
+-	if err != nil {
+-		return nil, errors.Wrap(err, "detect")
+-	}
+-	return dm, nil
+-}
+-
+-func convertVCQueryPackage(family ecosystemTypes.Ecosystem, p scanTypes.OSPackage) (vcTypes.Query, error) {
+-	pnfn := func(pkgname, modularitylabel string) (string, error) {
+-		if pkgname == "" {
+-			return "", errors.New("name is empty")
+-		}
+-		if modularitylabel != "" {
+-			lhs, _, _ := strings.Cut(modularitylabel, "/")
+-			ss := strings.Split(lhs, ":")
+-			if len(ss) < 2 {
+-				return "", errors.Errorf("unexpected modularitylabel format. expected: %q, actual: %q", "NAME:STREAM(:VERSION:CONTEXT:ARCH/PROFILE)", modularitylabel)
+-			}
+-			return fmt.Sprintf("%s:%s::%s", ss[0], ss[1], pkgname), nil
+-		}
+-		return pkgname, nil
+-	}
+-
+-	pvfn := func(epoch *int, version, release string) (string, error) {
+-		if version == "" {
+-			return "", errors.New("version is empty")
+-		}
+-
+-		var sb strings.Builder
+-		if epoch != nil {
+-			if _, err := fmt.Fprintf(&sb, "%d:", *epoch); err != nil {
+-				return "", errors.Wrap(err, "append epoch")
+-			}
+-		}
+-		if _, err := sb.WriteString(version); err != nil {
+-			return "", errors.Wrap(err, "append version")
+-		}
+-		if release != "" {
+-			if _, err := fmt.Fprintf(&sb, "-%s", release); err != nil {
+-				return "", errors.Wrap(err, "append release")
+-			}
+-		}
+-		return sb.String(), nil
+-	}
+-
+-	bn, bv, err := func() (string, string, error) {
+-		bn, err := pnfn(p.Name, p.ModularityLabel)
+-		if err != nil {
+-			return "", "", errors.Wrap(err, "form binary package name")
+-		}
+-
+-		bv, err := pvfn(p.Epoch, p.Version, p.Release)
+-		if err != nil {
+-			return "", "", errors.Wrap(err, "form binary package version")
+-		}
+-
+-		return bn, bv, nil
+-	}()
+-	if err != nil {
+-		return vcTypes.Query{}, errors.Wrap(err, "form binary package")
+-	}
+-
+-	sn, sv, err := func() (string, string, error) {
+-		switch family {
+-		case ecosystemTypes.EcosystemTypeRedHat, ecosystemTypes.EcosystemTypeCentOS:
+-			// TODO: Theoretically, we should check non-emptiness of p.SrcVersion here too. However, for workaround
+-			// in RHEL oval v2 -> vex transition, we accept empty SrcVersion and skip validation at the moment.
+-			// This switch MUST BE removed soon.
+-			if p.SrcName == "" {
+-				return "", "", nil
+-			}
+-			sn, err := pnfn(p.SrcName, p.ModularityLabel)
+-			if err != nil {
+-				return "", "", errors.Wrap(err, "form source package name")
+-			}
+-
+-			if p.SrcVersion == "" {
+-				return sn, "", nil
+-			}
+-			sv, err := pvfn(p.SrcEpoch, p.SrcVersion, p.SrcRelease)
+-			if err != nil {
+-				return "", "", errors.Wrap(err, "form source package version")
+-			}
+-
+-			return sn, sv, nil
+-		case ecosystemTypes.EcosystemTypeDebian:
+-			if p.SrcName == "" || p.SrcVersion == "" {
+-				return "", "", nil
+-			}
+-
+-			n := p.SrcName
+-			e, v, r := p.SrcEpoch, p.SrcVersion, p.SrcRelease
+-			if isKernelPackage(family, p.SrcName) {
+-				n = rename(family, p.SrcName)
+-				e, v, r = p.Epoch, p.Version, p.Release
+-			}
+-
+-			sn, err := pnfn(n, "")
+-			if err != nil {
+-				return "", "", errors.Wrap(err, "form source package name")
+-			}
+-
+-			sv, err := pvfn(e, v, r)
+-			if err != nil {
+-				return "", "", errors.Wrap(err, "form source package version")
+-			}
+-
+-			return sn, sv, nil
+-		case ecosystemTypes.EcosystemTypeUbuntu:
+-			if p.SrcName == "" || p.SrcVersion == "" {
+-				return "", "", nil
+-			}
+-
+-			n := p.SrcName
+-			if isKernelPackage(family, p.SrcName) {
+-				n = rename(family, p.SrcName)
+-			}
+-
+-			sn, err := pnfn(n, "")
+-			if err != nil {
+-				return "", "", errors.Wrap(err, "form source package name")
+-			}
+-
+-			sv, err := pvfn(p.SrcEpoch, p.SrcVersion, p.SrcRelease)
+-			if err != nil {
+-				return "", "", errors.Wrap(err, "form source package version")
+-			}
+-
+-			return sn, sv, nil
+-		default:
+-			if p.SrcName == "" || p.SrcVersion == "" {
+-				return "", "", nil
+-			}
+-
+-			sn, err := pnfn(p.SrcName, p.ModularityLabel)
+-			if err != nil {
+-				return "", "", errors.Wrap(err, "form source package name")
+-			}
+-
+-			sv, err := pvfn(p.SrcEpoch, p.SrcVersion, p.SrcRelease)
+-			if err != nil {
+-				return "", "", errors.Wrap(err, "form source package version")
+-			}
+-
+-			return sn, sv, nil
+-		}
+-	}()
+-	if err != nil {
+-		return vcTypes.Query{}, errors.Wrap(err, "form source package")
+-	}
+-
+-	return vcTypes.Query{
+-		Binary: &vcTypes.QueryBinary{
+-			Family:  family,
+-			Name:    bn,
+-			Version: bv,
+-			Arch:    p.Arch,
+-			Repositories: func() []string {
+-				if p.Repository != "" {
+-					return []string{p.Repository}
+-				}
+-				return nil
+-			}(),
+-		},
+-		Source: func() *vcTypes.QuerySource {
+-			switch family {
+-			case ecosystemTypes.EcosystemTypeRedHat, ecosystemTypes.EcosystemTypeCentOS:
+-				// TODO: This switch should also be removed soon as well as the above one.
+-				if sn == "" {
+-					return nil
+-				}
+-				return &vcTypes.QuerySource{
+-					Family:  family,
+-					Name:    sn,
+-					Version: sv,
+-					Repositories: func() []string {
+-						if p.Repository != "" {
+-							return []string{p.Repository}
+-						}
+-						return nil
+-					}(),
+-				}
+-			default:
+-				if sn == "" || sv == "" {
+-					return nil
+-				}
+-				return &vcTypes.QuerySource{
+-					Family:  family,
+-					Name:    sn,
+-					Version: sv,
+-					Repositories: func() []string {
+-						if p.Repository != "" {
+-							return []string{p.Repository}
+-						}
+-						return nil
+-					}(),
+-				}
+-			}
+-		}(),
+-	}, nil
+-}
+-
+-func rename(family ecosystemTypes.Ecosystem, name string) string {
+-	switch family {
+-	case ecosystemTypes.EcosystemTypeDebian:
+-		if !strings.HasPrefix(name, "linux-") {
+-			return name
+-		}
+-		return strings.NewReplacer("linux-signed", "linux", "linux-latest", "linux", "-amd64", "", "-arm64", "", "-i386", "").Replace(name)
+-	case ecosystemTypes.EcosystemTypeUbuntu:
+-		if !strings.HasPrefix(name, "linux-") {
+-			return name
+-		}
+-		return strings.NewReplacer("linux-signed", "linux", "linux-meta", "linux").Replace(name)
+-	default:
+-		return name
+-	}
+-}
+-
+-func isKernelPackage(family ecosystemTypes.Ecosystem, name string) bool {
+-	switch family {
+-	case ecosystemTypes.EcosystemTypeDebian:
+-		switch ss := strings.Split(rename(family, name), "-"); len(ss) {
+-		case 1:
+-			return ss[0] == "linux"
+-		case 2:
+-			if ss[0] != "linux" {
+-				return false
+-			}
+-			switch ss[1] {
+-			case "grsec":
+-				return true
+-			default:
+-				_, err := strconv.ParseFloat(ss[1], 64)
+-				return err == nil
+-			}
+-		default:
+-			return false
+-		}
+-	case ecosystemTypes.EcosystemTypeUbuntu:
+-		switch ss := strings.Split(rename(family, name), "-"); len(ss) {
+-		case 1:
+-			return ss[0] == "linux"
+-		case 2:
+-			if ss[0] != "linux" {
+-				return false
+-			}
+-			switch ss[1] {
+-			case "armadaxp", "mako", "manta", "flo", "goldfish", "joule", "raspi", "raspi2", "snapdragon", "allwinner", "aws", "azure", "bluefield", "dell300x", "gcp", "gke", "gkeop", "ibm", "iot", "laptop", "lowlatency", "kvm", "nvidia", "oem", "oracle", "euclid", "hwe", "riscv", "starfive", "realtime", "mtk":
+-				return true
+-			default:
+-				_, err := strconv.ParseFloat(ss[1], 64)
+-				return err == nil
+-			}
+-		case 3:
+-			if ss[0] != "linux" {
+-				return false
+-			}
+-			switch ss[1] {
+-			case "ti":
+-				return ss[2] == "omap4"
+-			case "raspi", "raspi2", "allwinner", "gke", "gkeop", "ibm", "oracle", "riscv", "starfive":
+-				_, err := strconv.ParseFloat(ss[2], 64)
+-				return err == nil
+-			case "aws":
+-				switch ss[2] {
+-				case "hwe", "edge":
+-					return true
+-				default:
+-					_, err := strconv.ParseFloat(ss[2], 64)
+-					return err == nil
+-				}
+-			case "azure":
+-				switch ss[2] {
+-				case "cvm", "fde", "edge":
+-					return true
+-				default:
+-					_, err := strconv.ParseFloat(ss[2], 64)
+-					return err == nil
+-				}
+-			case "gcp":
+-				switch ss[2] {
+-				case "edge":
+-					return true
+-				default:
+-					_, err := strconv.ParseFloat(ss[2], 64)
+-					return err == nil
+-				}
+-			case "intel":
+-				switch ss[2] {
+-				case "iotg", "opt":
+-					return true
+-				default:
+-					_, err := strconv.ParseFloat(ss[2], 64)
+-					return err == nil
+-				}
+-			case "oem":
+-				switch ss[2] {
+-				case "osp1":
+-					return true
+-				default:
+-					_, err := strconv.ParseFloat(ss[2], 64)
+-					return err == nil
+-				}
+-			case "lts":
+-				switch ss[2] {
+-				case "utopic", "vivid", "wily", "xenial":
+-					return true
+-				default:
+-					return false
+-				}
+-			case "hwe":
+-				switch ss[2] {
+-				case "edge":
+-					return true
+-				default:
+-					_, err := strconv.ParseFloat(ss[2], 64)
+-					return err == nil
+-				}
+-			case "xilinx":
+-				return ss[2] == "zynqmp"
+-			case "nvidia":
+-				switch ss[2] {
+-				case "tegra":
+-					return true
+-				default:
+-					_, err := strconv.ParseFloat(ss[2], 64)
+-					return err == nil
+-				}
+-			default:
+-				return false
+-			}
+-		case 4:
+-			if ss[0] != "linux" {
+-				return false
+-			}
+-			switch ss[1] {
+-			case "azure":
+-				if ss[2] != "fde" {
+-					return false
+-				}
+-				_, err := strconv.ParseFloat(ss[3], 64)
+-				return err == nil
+-			case "intel":
+-				if ss[2] != "iotg" {
+-					return false
+-				}
+-				_, err := strconv.ParseFloat(ss[3], 64)
+-				return err == nil
+-			case "lowlatency":
+-				if ss[2] != "hwe" {
+-					return false
+-				}
+-				_, err := strconv.ParseFloat(ss[3], 64)
+-				return err == nil
+-			case "nvidia":
+-				if ss[2] != "tegra" {
+-					return false
+-				}
+-				switch ss[3] {
+-				case "igx":
+-					return true
+-				default:
+-					_, err := strconv.ParseFloat(ss[3], 64)
+-					return err == nil
+-				}
+-			default:
+-				return false
+-			}
+-		default:
+-			return false
+-		}
++	switch ecosystem {
++	case ecosystemTypes.EcosystemTypeMicrosoft:
++		return microsoft.Detect(s, ecosystem, sr, concurrency)
+ 	default:
+-		return false
++		return base.Detect(s, ecosystem, sr, concurrency)
+ 	}
+ }
+diff --git a/pkg/detect/util/detect.go b/pkg/detect/util/detect.go
+index 9f18466..474f367 100644
+--- a/pkg/detect/util/detect.go
++++ b/pkg/detect/util/detect.go
+@@ -138,8 +138,10 @@ func replaceIndexes(fca criteriaTypes.FilteredCriteria, indexes []int) (criteria
+ 			replaced.Criterions = append(replaced.Criterions, cn)
+ 		case criterionTypes.CriterionTypeNoneExist:
+ 			replaced.Criterions = append(replaced.Criterions, cn)
++		case criterionTypes.CriterionTypeKB:
++			replaced.Criterions = append(replaced.Criterions, cn)
+ 		default:
+-			return criteriaTypes.FilteredCriteria{}, errors.Errorf("unexpected criterion type. expected: %q, actual: %q", []criterionTypes.CriterionType{criterionTypes.CriterionTypeVersion, criterionTypes.CriterionTypeNoneExist}, cn.Criterion.Type)
++			return criteriaTypes.FilteredCriteria{}, errors.Errorf("unexpected criterion type. expected: %q, actual: %q", []criterionTypes.CriterionType{criterionTypes.CriterionTypeVersion, criterionTypes.CriterionTypeNoneExist, criterionTypes.CriterionTypeKB}, cn.Criterion.Type)
+ 		}
+ 	}
+ 
+diff --git a/pkg/scan/scan.go b/pkg/scan/scan.go
+index f57ff27..893a938 100644
+--- a/pkg/scan/scan.go
++++ b/pkg/scan/scan.go
+@@ -132,10 +132,18 @@ func Scan(root string, opts ...Option) error {
+ 						RebootRequired: old.RunningKernel.RebootRequired,
+ 					},
+ 					OSPackages: func() []scanTypes.OSPackage {
+-						ps := make([]scanTypes.OSPackage, 0, len(pkgs))
++						ps := make([]scanTypes.OSPackage, 0, len(pkgs)+1)
+ 						for _, p := range pkgs {
+ 							ps = append(ps, p)
+ 						}
++						// For Windows, include the OS release as a synthetic package so that
++						// kernel-version-based detection can report the correct release name.
++						if old.Family == "windows" && old.RunningKernel.Version != "" && old.Release != "" {
++							ps = append(ps, scanTypes.OSPackage{
++								Name:    old.Release,
++								Version: old.RunningKernel.Version,
++							})
++						}
+ 						return ps
+ 					}(),
+ 					CPE: func() []string {
+diff --git a/pkg/scan/types/scan.go b/pkg/scan/types/scan.go
+index 6ac6655..c9876fe 100644
+--- a/pkg/scan/types/scan.go
++++ b/pkg/scan/types/scan.go
+@@ -13,9 +13,10 @@ type ScanResult struct {
+ 	Family      ecosystemTypes.Ecosystem `json:"family,omitempty"`
+ 	Release     string                   `json:"release,omitempty"`
+ 
+-	Kernel     Kernel      `json:"kernel,omitzero"`
+-	OSPackages []OSPackage `json:"os_packages,omitempty"`
+-	CPE        []string    `json:"cpe,omitempty"`
++	Kernel      Kernel      `json:"kernel,omitzero"`
++	OSPackages  []OSPackage `json:"os_packages,omitempty"`
++	CPE         []string    `json:"cpe,omitempty"`
++	MicrosoftKB MicrosoftKB `json:"microsoft_kb,omitzero"`
+ 
+ 	Optional  map[string]any `json:"optional,omitempty"`
+ 	Config    any            `json:"config,omitempty"`
+@@ -44,3 +45,8 @@ type OSPackage struct {
+ 	SrcVersion      string `json:"src_version,omitempty"`
+ 	SrcRelease      string `json:"src_release,omitempty"`
+ }
++
++type MicrosoftKB struct {
++	Applied   []string `json:"applied,omitempty"`
++	Unapplied []string `json:"unapplied,omitempty"`
++}

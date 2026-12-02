@@ -1,0 +1,196 @@
+schema_version = "1.4"
+
+[task]
+name = "ethara/envora-gym-telemetry-span-registry"
+project_id = "Envora-001"
+version = "1.0.0"
+
+[metadata]
+uuid = "b095fe9b-3d74-5f99-86a0-605e92aa138f"
+authors = [
+    { name = "shubham.pawar@ethara.ai" },
+    { name = "rahul.yadav@ethara.ai" },
+]
+tags = [
+  "crossrepo",
+  "python",
+  "source-level",
+  "nvidia-nemo",
+  "lens",
+  "read-across-edit-one",
+]
+supported_platforms = [
+  "linux/amd64",
+  "linux/arm64",
+]
+
+[metadata.provenance]
+target_repo = "NVIDIA-NeMo/Gym"
+external_repo = "NVIDIA-NeMo/Lens"
+base_commit = "ab9d65ae42b4049cc8032af80ec069f0aab6ae60"
+pr_url = "https://github.com/NVIDIA-NeMo/Gym/pull/3890"
+
+[[repos]]
+name = "Lens"
+url = "https://github.com/NVIDIA-NeMo/Lens.git"
+commit = "b0f977d414b2f89938604a0b7eaa78ee08bc8700"
+path = "/workspace/Lens"
+editable_install = false
+install_order = 0
+sanitize_history = true
+
+[[repos]]
+name = "Gym"
+url = "https://github.com/NVIDIA-NeMo/Gym.git"
+commit = "ab9d65ae42b4049cc8032af80ec069f0aab6ae60"
+path = "/workspace/Gym"
+editable_install = true
+install_order = 1
+sanitize_history = true
+
+[environment]
+docker_image = "426628337772.dkr.ecr.ap-south-1.amazonaws.com/envora:b095fe9b-env-ma@sha256:1c2ecdcc41ed9d8addff1b93233d1e836805a3eeca3ab85a5e235d78c95eebe1"
+resolved_image_digest = "sha256:1c2ecdcc41ed9d8addff1b93233d1e836805a3eeca3ab85a5e235d78c95eebe1"
+cpus = 4
+memory_mb = 8192
+storage_mb = 20480
+environment_form = "environment/Dockerfile"
+network_mode = "public"
+build_timeout_sec = 3600.0
+
+[agent]
+timeout_sec = 10800.0
+turn_budget = 600
+max_turns = 600
+network_mode = "allowlist"
+allowed_hosts = [ "192.168.64.1",]
+
+[verifier]
+timeout_sec = 2700.0
+environment_mode = "separate"
+# Network only for the judge API (provider from the config.json "judge" pin); the Python
+# environment is offline. A gateway host set via *_BASE_URL must be listed in both allowlists.
+network_mode = "allowlist"
+allowed_hosts = [ "api.anthropic.com", "api.openai.com",]
+
+# Python bytecode, pytest/mypy/ruff caches and any virtualenv created inside the checkouts are
+# build output, not the agent's work: they are left out of the collected workspace (the verifier
+# diffs against /opt/pristine, which carries none of them; their binary files would not diff as
+# text, and a virtualenv's absolute interpreter symlinks would stop the tarball unpacking under
+# CPython 3.14's tarfile filter).
+[[verifier.collect]]
+command = "tar -C / -czf /tmp/agent_workspace.tgz --exclude=__pycache__ --exclude=.pytest_cache --exclude=.mypy_cache --exclude=.ruff_cache --exclude=.venv workspace"
+service = "main"
+timeout_sec = 600.0
+
+[[artifacts]]
+source = "/tmp/agent_workspace.tgz"
+destination = "agent_workspace.tgz"
+
+# Agent trajectory, optional evidence for the judge and process record (absent for the oracle).
+[[artifacts]]
+source = "/logs/agent/trajectory.json"
+destination = "trajectory.json"
+
+[verifier.environment]
+docker_image = "426628337772.dkr.ecr.ap-south-1.amazonaws.com/envora:b095fe9b-verifier-ma@sha256:ad747fb1002bf490581f1f67d53c5d776f32ad549cd3b03fbcbed25d3cb34c38"
+resolved_image_digest = "sha256:ad747fb1002bf490581f1f67d53c5d776f32ad549cd3b03fbcbed25d3cb34c38"
+network_mode = "allowlist"
+allowed_hosts = [ "api.anthropic.com", "api.openai.com",]
+build_timeout_sec = 3600.0
+os = "linux"
+cpus = 4
+memory_mb = 8192
+storage_mb = 20480
+
+# Verifier env, resolved from the host environment at run time: the endpoint and
+# credentials Rewardkit (LiteLLM) uses for the judge in tests/process/judge.toml.
+# REWARDKIT_JUDGE overrides judge.toml's [judge] model (empty = use judge.toml).
+[verifier.env]
+ANTHROPIC_API_KEY = "${ANTHROPIC_API_KEY:-}"
+ANTHROPIC_BASE_URL = "${ANTHROPIC_BASE_URL:-}"
+OPENAI_API_KEY = "${OPENAI_API_KEY:-}"
+OPENAI_BASE_URL = "${OPENAI_BASE_URL:-}"
+REWARDKIT_JUDGE = "${REWARDKIT_JUDGE:-}"
+REWARDKIT_REASONING_EFFORT = "${REWARDKIT_REASONING_EFFORT:-}"
+CLAUDE_CODE_OAUTH_TOKEN = "${CLAUDE_CODE_OAUTH_TOKEN:-}"
+
+[verifier.site_runtime]
+version = "3.1.0"
+capabilities = []
+
+[verifier.f2p_p2p]
+per_repo = true
+
+[[verifier.f2p_p2p.repo_tests]]
+repo = "Gym"
+test_patch = "tests/outcome/test.patch"
+f2p_tests = [
+  "tests/unit_tests/telemetry/test_propagation.py::test_client_span_records_method_and_status",
+  "tests/unit_tests/telemetry/test_propagation.py::test_client_span_url_attribute_drops_the_query_string",
+  "tests/unit_tests/telemetry/test_propagation.py::test_no_spans_when_the_http_client_group_is_disabled",
+  "tests/unit_tests/telemetry/test_setup.py::test_each_server_reports_itself_as_a_single_rank_world",
+  "tests/unit_tests/telemetry/test_setup.py::test_init_reuses_lens_initialised_by_another_library",
+  "tests/unit_tests/telemetry/test_setup.py::test_invalid_env_disables_rather_than_crashing_the_server",
+  "tests/unit_tests/telemetry/test_setup.py::test_reused_lens_still_enables_gym_span_groups",
+  "tests/unit_tests/telemetry/test_setup.py::test_shutdown_leaves_providers_gym_does_not_own",
+  "tests/unit_tests/telemetry/test_span_groups.py::test_default_preset_is_coarse",
+  "tests/unit_tests/telemetry/test_span_groups.py::test_importing_span_groups_registers_them_with_lens",
+  "tests/unit_tests/telemetry/test_span_groups.py::test_registration_is_idempotent",
+  "tests/unit_tests/telemetry/test_span_groups.py::test_unknown_group_is_reported_as_pending_not_enabled",
+]
+p2p_tests = [
+  "tests/unit_tests/telemetry/test_config.py::test_a_disabled_run_writes_no_telemetry_env_at_all",
+  "tests/unit_tests/telemetry/test_config.py::test_a_single_run_id_is_minted_for_the_whole_fleet",
+  "tests/unit_tests/telemetry/test_config.py::test_booleans_are_translated_as_1_and_0",
+  "tests/unit_tests/telemetry/test_config.py::test_config_is_translated_into_env_for_spawned_servers",
+  "tests/unit_tests/telemetry/test_config.py::test_config_reads_the_telemetry_block_from_a_gym_config",
+  "tests/unit_tests/telemetry/test_config.py::test_configure_with_no_block_is_a_no_op",
+  "tests/unit_tests/telemetry/test_config.py::test_defaults_are_off_and_gym_shaped",
+  "tests/unit_tests/telemetry/test_config.py::test_disabled_config_produces_no_run_id",
+  "tests/unit_tests/telemetry/test_config.py::test_effective_metrics_switch_follows_env_precedence",
+  "tests/unit_tests/telemetry/test_config.py::test_enabling_via_lens_env_still_carries_yaml_settings_to_servers",
+  "tests/unit_tests/telemetry/test_config.py::test_env_enabled_parsing",
+  "tests/unit_tests/telemetry/test_config.py::test_env_wins_over_yaml",
+  "tests/unit_tests/telemetry/test_config.py::test_explicit_env_off_beats_an_enabled_config_block",
+  "tests/unit_tests/telemetry/test_config.py::test_explicit_run_id_is_respected",
+  "tests/unit_tests/telemetry/test_config.py::test_gym_prefix_takes_precedence_over_the_lens_fallback",
+  "tests/unit_tests/telemetry/test_config.py::test_head_server_deps_carry_telemetry_into_server_venvs",
+  "tests/unit_tests/telemetry/test_config.py::test_lens_env_var_alone_enables_telemetry",
+  "tests/unit_tests/telemetry/test_config.py::test_memory_profiling_can_be_enabled_entirely_from_env",
+  "tests/unit_tests/telemetry/test_config.py::test_memory_profiling_config_is_nested_under_telemetry",
+  "tests/unit_tests/telemetry/test_config.py::test_memory_profiling_env_overrides_yaml",
+  "tests/unit_tests/telemetry/test_config.py::test_memory_profiling_env_rejects_invalid_interval",
+  "tests/unit_tests/telemetry/test_config.py::test_memory_profiling_interval_must_be_positive",
+  "tests/unit_tests/telemetry/test_config.py::test_missing_lens_yields_no_requirements_rather_than_an_unpinned_one",
+  "tests/unit_tests/telemetry/test_config.py::test_missing_telemetry_block_yields_a_disabled_config",
+  "tests/unit_tests/telemetry/test_config.py::test_nemo_lens_prefix_is_honoured_as_a_fallback",
+  "tests/unit_tests/telemetry/test_config.py::test_no_server_requirements_when_telemetry_is_off",
+  "tests/unit_tests/telemetry/test_config.py::test_none_global_config_yields_a_disabled_config",
+  "tests/unit_tests/telemetry/test_config.py::test_otlp_destination_env_wins_over_yaml",
+  "tests/unit_tests/telemetry/test_config.py::test_otlp_destination_is_translated_into_the_standard_sdk_env_vars",
+  "tests/unit_tests/telemetry/test_config.py::test_server_requirements_include_the_instrumentation_packages",
+  "tests/unit_tests/telemetry/test_config.py::test_server_requirements_pin_the_same_lens_this_process_runs",
+  "tests/unit_tests/telemetry/test_config.py::test_slurm_job_id_becomes_the_run_id",
+  "tests/unit_tests/telemetry/test_config.py::test_telemetry_is_a_reserved_top_level_key",
+  "tests/unit_tests/telemetry/test_config.py::test_unknown_keys_are_preserved_not_rejected",
+  "tests/unit_tests/telemetry/test_config.py::test_unset_otlp_fields_write_nothing",
+  "tests/unit_tests/telemetry/test_fallbacks.py::test_comparison_detects_drift",
+  "tests/unit_tests/telemetry/test_fallbacks.py::test_managed_span_propagates_exceptions",
+  "tests/unit_tests/telemetry/test_fallbacks.py::test_no_op_primitives_are_inert",
+  "tests/unit_tests/telemetry/test_fallbacks.py::test_real_lens_is_used_when_installed",
+  "tests/unit_tests/telemetry/test_fallbacks.py::test_shim_covers_every_lens_fallback",
+  "tests/unit_tests/telemetry/test_fallbacks.py::test_shim_provides_every_expected_name",
+  "tests/unit_tests/telemetry/test_fallbacks.py::test_shim_signatures_match_lens",
+  "tests/unit_tests/telemetry/test_fallbacks.py::test_telemetry_package_imports_without_lens",
+  "tests/unit_tests/telemetry/test_setup.py::test_a_config_object_without_get_yields_a_disabled_config",
+  "tests/unit_tests/telemetry/test_setup.py::test_env_enabled_but_config_disabled_returns_none",
+  "tests/unit_tests/telemetry/test_setup.py::test_init_does_not_import_lens_when_disabled",
+  "tests/unit_tests/telemetry/test_setup.py::test_init_is_idempotent_even_when_disabled",
+  "tests/unit_tests/telemetry/test_setup.py::test_init_returns_none_when_disabled",
+  "tests/unit_tests/telemetry/test_setup.py::test_init_returns_none_when_lens_is_absent",
+  "tests/unit_tests/telemetry/test_setup.py::test_is_telemetry_env_enabled_does_not_require_lens",
+  "tests/unit_tests/telemetry/test_setup.py::test_shutdown_without_init_is_a_no_op",
+  "tests/unit_tests/telemetry/test_span_groups.py::test_gym_groups_are_usable_without_lens",
+  "tests/unit_tests/telemetry/test_span_groups.py::test_resolving_a_preset_without_lens_fails_loudly",
+]

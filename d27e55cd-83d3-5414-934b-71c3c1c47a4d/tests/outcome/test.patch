@@ -1,0 +1,1904 @@
+diff --git a/variant/codec_invariants_test.go b/variant/codec_invariants_test.go
+new file mode 100644
+index 0000000..cf6715a
+--- /dev/null
++++ b/variant/codec_invariants_test.go
+@@ -0,0 +1,554 @@
++package variant
++
++import (
++	"encoding/binary"
++	"fmt"
++	"math"
++	"math/rand/v2"
++	"slices"
++	"sort"
++	"strings"
++	"testing"
++	"unicode/utf8"
++
++	"github.com/google/uuid"
++)
++
++// This file checks every encoding the package produces against an
++// independent reimplementation of the spec's value and metadata grammars
++// (see verifyValue and verifyMetadata), rather than against the package's
++// own decoder. Round-trip tests cannot catch bugs where encoder and decoder
++// agree on a non-spec layout ‚Äî that is how the object header bit swap and
++// the metadata offset-size misplacement survived until differential testing
++// against other engines. The corpus spans every primitive type and the
++// structural boundaries where the wire layout changes shape: 1/2/3/4-byte
++// offsets, 1/2-byte field IDs, small/large element counts, and short/long
++// strings.
++//
++// Each corpus entry is also checked for the properties the grammar implies:
++//
++//   - decodeValue consumes exactly the encoded length (values are
++//     self-delimiting, so trailing bytes must be ignored);
++//   - every strict prefix of the encoding fails to decode (no bounds check
++//     can be skipped without accepting corrupt input);
++//   - the decoded value compares Equal to the original.
++
++// specValueSize returns the data size (excluding the header byte) that the
++// spec's primitive table assigns to type_info id. Variable-length types
++// (string, binary) return -1. Taken from the "Value type" table in
++// VariantEncoding.md, independently of primitiveSize in types.go.
++func specValueSize(id byte) (int, bool) {
++	sizes := map[byte]int{
++		0: 0, 1: 0, 2: 0, // null, true, false
++		3: 1, 4: 2, 5: 4, 6: 8, // int8..int64
++		7: 8,               // double
++		8: 5, 9: 9, 10: 17, // decimal4/8/16 (1 scale byte + value)
++		11: 4,        // date
++		12: 8, 13: 8, // timestamp micros, ntz micros
++		14: 4,          // float
++		15: -1, 16: -1, // binary, string
++		17: 8,        // time ntz micros
++		18: 8, 19: 8, // timestamp nanos, ntz nanos
++		20: 16, // uuid
++	}
++	n, ok := sizes[id]
++	return n, ok
++}
++
++// verifyValue walks an encoded value per the spec's value grammar and
++// returns the number of bytes it occupies. It fails the test if any header
++// field, offset table, or size disagrees with the grammar, or if the
++// encoding is not canonical (unsorted object fields, non-minimal offset or
++// field-id widths, is_large set when unnecessary).
++func verifyValue(t *testing.T, m Metadata, data []byte, path string) int {
++	t.Helper()
++	if len(data) == 0 {
++		t.Fatalf("%s: empty value", path)
++	}
++	header := data[0]
++	basic := BasicType(header & 0x03)
++	info := header >> 2
++
++	switch basic {
++	case BasicPrimitive:
++		size, ok := specValueSize(info)
++		if !ok {
++			t.Fatalf("%s: unknown primitive type id %d", path, info)
++		}
++		if size >= 0 {
++			if len(data) < 1+size {
++				t.Fatalf("%s: primitive %d needs %d bytes, have %d", path, info, 1+size, len(data))
++			}
++			return 1 + size
++		}
++		// string (16) and binary (15): 4-byte little-endian length prefix.
++		if len(data) < 5 {
++			t.Fatalf("%s: variable-length primitive %d missing length", path, info)
++		}
++		length := int(binary.LittleEndian.Uint32(data[1:5]))
++		if len(data) < 5+length {
++			t.Fatalf("%s: primitive %d length %d exceeds data", path, info, length)
++		}
++		if PrimitiveType(info) == PrimitiveString && !utf8.Valid(data[5:5+length]) {
++			t.Fatalf("%s: string primitive is not valid UTF-8", path)
++		}
++		return 5 + length
++
++	case BasicShortString:
++		length := int(info)
++		if len(data) < 1+length {
++			t.Fatalf("%s: short string length %d exceeds data", path, length)
++		}
++		if !utf8.Valid(data[1 : 1+length]) {
++			t.Fatalf("%s: short string is not valid UTF-8", path)
++		}
++		return 1 + length
++
++	case BasicObject:
++		// VariantEncoding.md object_header grammar:
++		//   object_header: is_large << 4 | field_id_size_minus_one << 2 |
++		//                  field_offset_size_minus_one
++		offSz := int(info&0x03) + 1
++		idSz := int((info>>2)&0x03) + 1
++		isLarge := (info >> 4) & 0x01
++
++		pos := 1
++		var n int
++		if isLarge == 1 {
++			n = int(binary.LittleEndian.Uint32(data[pos : pos+4]))
++			pos += 4
++		} else {
++			n = int(data[pos])
++			pos++
++		}
++		if (n > 255) != (isLarge == 1) {
++			t.Fatalf("%s: object is_large=%d inconsistent with %d elements", path, isLarge, n)
++		}
++
++		names := make([]string, n)
++		maxID := 0
++		for i := range n {
++			id := readLE(data[pos : pos+idSz])
++			pos += idSz
++			name, err := m.Lookup(id)
++			if err != nil {
++				t.Fatalf("%s: object field %d: %v", path, i, err)
++			}
++			names[i] = name
++			maxID = max(maxID, id)
++		}
++		// VariantEncoding.md: "The field ids and field offsets must be
++		// listed in the order of the sorted field names."
++		if !sort.StringsAreSorted(names) {
++			t.Fatalf("%s: object field names not sorted: %q", path, names)
++		}
++		for i := 1; i < n; i++ {
++			if names[i] == names[i-1] {
++				t.Fatalf("%s: duplicate object field %q", path, names[i])
++			}
++		}
++
++		offsets := make([]int, n+1)
++		for i := range offsets {
++			offsets[i] = readLE(data[pos : pos+offSz])
++			pos += offSz
++		}
++		if offsets[0] != 0 {
++			t.Fatalf("%s: object first offset = %d, want 0", path, offsets[0])
++		}
++
++		region := data[pos:]
++		if len(region) < offsets[n] {
++			t.Fatalf("%s: object value region %d exceeds data %d", path, offsets[n], len(region))
++		}
++		for i := range n {
++			if offsets[i+1] < offsets[i] {
++				t.Fatalf("%s: object offsets not monotonic at %d", path, i)
++			}
++			got := verifyValue(t, m, region[offsets[i]:offsets[n]], fmt.Sprintf("%s.%s", path, names[i]))
++			if got != offsets[i+1]-offsets[i] {
++				t.Fatalf("%s.%s: field occupies %d bytes, offsets say %d", path, names[i], got, offsets[i+1]-offsets[i])
++			}
++		}
++
++		// Canonical output uses minimal widths: field_offset_size fits the
++		// value region size, field_id_size fits the largest field id.
++		if wantOff := offsetSize(offsetSizeCode(offsets[n])); offSz != wantOff {
++			t.Fatalf("%s: object offset size %d, minimal is %d for region %d", path, offSz, wantOff, offsets[n])
++		}
++		if wantID := offsetSize(offsetSizeCode(maxID)); n > 0 && idSz != wantID {
++			t.Fatalf("%s: object field id size %d, minimal is %d for max id %d", path, idSz, wantID, maxID)
++		}
++		return pos + offsets[n]
++
++	case BasicArray:
++		// VariantEncoding.md array_header grammar:
++		//   array_header: is_large << 2 | field_offset_size_minus_one
++		offSz := int(info&0x03) + 1
++		isLarge := (info >> 2) & 0x01
++
++		pos := 1
++		var n int
++		if isLarge == 1 {
++			n = int(binary.LittleEndian.Uint32(data[pos : pos+4]))
++			pos += 4
++		} else {
++			n = int(data[pos])
++			pos++
++		}
++		if (n > 255) != (isLarge == 1) {
++			t.Fatalf("%s: array is_large=%d inconsistent with %d elements", path, isLarge, n)
++		}
++
++		offsets := make([]int, n+1)
++		for i := range offsets {
++			offsets[i] = readLE(data[pos : pos+offSz])
++			pos += offSz
++		}
++		if offsets[0] != 0 {
++			t.Fatalf("%s: array first offset = %d, want 0", path, offsets[0])
++		}
++		region := data[pos:]
++		if len(region) < offsets[n] {
++			t.Fatalf("%s: array value region %d exceeds data %d", path, offsets[n], len(region))
++		}
++		for i := range n {
++			if offsets[i+1] < offsets[i] {
++				t.Fatalf("%s: array offsets not monotonic at %d", path, i)
++			}
++			got := verifyValue(t, m, region[offsets[i]:offsets[n]], fmt.Sprintf("%s[%d]", path, i))
++			if got != offsets[i+1]-offsets[i] {
++				t.Fatalf("%s[%d]: element occupies %d bytes, offsets say %d", path, i, got, offsets[i+1]-offsets[i])
++			}
++		}
++		if wantOff := offsetSize(offsetSizeCode(offsets[n])); offSz != wantOff {
++			t.Fatalf("%s: array offset size %d, minimal is %d for region %d", path, offSz, wantOff, offsets[n])
++		}
++		return pos + offsets[n]
++	}
++	panic("unreachable")
++}
++
++// verifyMetadata checks an encoded metadata dictionary against the spec's
++// metadata grammar:
++//
++//	header: 1 byte (<version> | <sorted_strings> << 4 | (<offset_size_minus_one> << 6))
++func verifyMetadata(t *testing.T, raw []byte, wantStrings []string) {
++	t.Helper()
++	header := raw[0]
++	if v := header & 0x0F; v != 1 {
++		t.Fatalf("metadata version = %d, want 1", v)
++	}
++	sortedBit := (header >> 4) & 0x01
++	offSz := int((header>>6)&0x03) + 1
++
++	pos := 1
++	n := readLE(raw[pos : pos+offSz])
++	pos += offSz
++	if n != len(wantStrings) {
++		t.Fatalf("metadata dictionary_size = %d, want %d", n, len(wantStrings))
++	}
++	offsets := make([]int, n+1)
++	for i := range offsets {
++		offsets[i] = readLE(raw[pos : pos+offSz])
++		pos += offSz
++	}
++	if offsets[0] != 0 {
++		t.Fatalf("metadata first offset = %d, want 0", offsets[0])
++	}
++	stringData := raw[pos:]
++	if len(stringData) != offsets[n] {
++		t.Fatalf("metadata string data length %d, offsets say %d", len(stringData), offsets[n])
++	}
++	for i := range n {
++		if offsets[i+1] < offsets[i] {
++			t.Fatalf("metadata offsets not monotonic at %d", i)
++		}
++		s := string(stringData[offsets[i]:offsets[i+1]])
++		if s != wantStrings[i] {
++			t.Fatalf("metadata string %d = %q, want %q", i, s, wantStrings[i])
++		}
++		if !utf8.ValidString(s) {
++			t.Fatalf("metadata string %d is not valid UTF-8", i)
++		}
++	}
++	if sorted := sort.StringsAreSorted(wantStrings); (sortedBit == 1) != sorted {
++		t.Fatalf("metadata sorted bit = %d, strings sorted = %v", sortedBit, sorted)
++	}
++	// The offset size must accommodate both dictionary_size and the largest
++	// offset; canonical output uses the minimal size that does.
++	if want := offsetSize(offsetSizeCode(max(offsets[n], n))); offSz != want {
++		t.Fatalf("metadata offset size %d, minimal is %d", offSz, want)
++	}
++}
++
++func readLE(b []byte) int {
++	v := 0
++	for i := len(b) - 1; i >= 0; i-- {
++		v = v<<8 | int(b[i])
++	}
++	return v
++}
++
++// checkCodecInvariants encodes v and runs the full battery of grammar and
++// decoding checks described in the file comment.
++func checkCodecInvariants(t *testing.T, v Value) {
++	t.Helper()
++	var b MetadataBuilder
++	encoded := Encode(&b, v)
++	m, metaBytes := b.Build()
++
++	verifyMetadata(t, metaBytes, m.Strings)
++	m2, err := DecodeMetadata(metaBytes)
++	if err != nil {
++		t.Fatalf("DecodeMetadata: %v", err)
++	}
++	if len(m2.Strings) != len(m.Strings) {
++		t.Fatalf("metadata round-trip: %d strings, want %d", len(m2.Strings), len(m.Strings))
++	}
++	for i := range m.Strings {
++		if m2.Strings[i] != m.Strings[i] {
++			t.Fatalf("metadata round-trip string %d = %q, want %q", i, m2.Strings[i], m.Strings[i])
++		}
++	}
++	if want := sort.StringsAreSorted(m.Strings); m2.Sorted != want {
++		t.Fatalf("metadata round-trip Sorted = %v, want %v", m2.Sorted, want)
++	}
++	for i := 0; i < len(metaBytes); i += prefixStep(len(metaBytes)) {
++		if _, err := DecodeMetadata(metaBytes[:i]); err == nil {
++			t.Fatalf("DecodeMetadata accepted truncated input [:%d] of %d bytes", i, len(metaBytes))
++		}
++	}
++
++	// The wire type id of a primitive must match the constructor's type;
++	// round-trip tests cannot pin this because a swapped id in both encoder
++	// and decoder stays self-consistent. Strings are exempt: the encoder
++	// legitimately folds short strings into the short-string basic type.
++	if v.Basic() == BasicPrimitive && v.Type() != PrimitiveString {
++		if got := PrimitiveType(encoded[0] >> 2); got != v.Type() {
++			t.Fatalf("wire type id = %d, want %d", got, v.Type())
++		}
++	}
++
++	if got := verifyValue(t, m, encoded, "$"); got != len(encoded) {
++		t.Fatalf("grammar walk consumed %d bytes, encoding is %d", got, len(encoded))
++	}
++
++	// The exact-size buffer must decode: every length check has to accept
++	// input with no slack after the value.
++	decoded, err := Decode(m, encoded)
++	if err != nil {
++		t.Fatalf("Decode of exact-size input: %v", err)
++	}
++	if !decoded.Equal(v) || !v.Equal(decoded) {
++		t.Fatalf("round-trip mismatch:\n got: %#v\nwant: %#v", decoded.GoValue(), v.GoValue())
++	}
++
++	// Values are self-delimiting: decodeValue must consume exactly the
++	// encoded length and ignore trailing bytes.
++	withTrailer := append(slices.Clone(encoded), 0xDE, 0xAD, 0xBE, 0xEF)
++	decoded, consumed, err := decodeValue(m, withTrailer)
++	if err != nil {
++		t.Fatalf("decodeValue with trailing bytes: %v", err)
++	}
++	if consumed != len(encoded) {
++		t.Fatalf("decodeValue consumed %d bytes, encoding is %d", consumed, len(encoded))
++	}
++	if !decoded.Equal(v) {
++		t.Fatalf("round-trip mismatch with trailing bytes:\n got: %#v\nwant: %#v", decoded.GoValue(), v.GoValue())
++	}
++
++	// Every strict prefix of a canonical encoding must fail to decode:
++	// each byte is load-bearing, so a decoder that accepts a prefix has
++	// skipped a bounds check. Large encodings sample prefixes to keep the
++	// quadratic scan bounded.
++	for i := 0; i < len(encoded); i += prefixStep(len(encoded)) {
++		if _, err := Decode(m, encoded[:i]); err == nil {
++			t.Fatalf("Decode accepted truncated input [:%d] of %d bytes", i, len(encoded))
++		}
++	}
++}
++
++func prefixStep(n int) int {
++	return max(1, n/512)
++}
++
++// corpusValues returns deterministic values covering every primitive type
++// and every structural boundary of the wire format.
++func corpusValues() map[string]Value {
++	long := strings.Repeat("x", 300)
++	corpus := map[string]Value{
++		"null":             Null(),
++		"true":             Bool(true),
++		"false":            Bool(false),
++		"int8_min":         Int8(math.MinInt8),
++		"int8_max":         Int8(math.MaxInt8),
++		"int16_min":        Int16(math.MinInt16),
++		"int32_min":        Int32(math.MinInt32),
++		"int64_min":        Int64(math.MinInt64),
++		"int64_max":        Int64(math.MaxInt64),
++		"float_nan":        Float(float32(math.NaN())),
++		"double_inf":       Double(math.Inf(1)),
++		"double_neg":       Double(-math.MaxFloat64),
++		"decimal4":         Decimal4(-999999999, 9),
++		"decimal8":         Decimal8(math.MaxInt64, 38),
++		"decimal16":        Decimal16([16]byte{0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x7F}, 0),
++		"date":             Date(-719162),
++		"timestamp":        Timestamp(math.MinInt64),
++		"timestamp_ntz":    TimestampNTZ(1),
++		"timestamp_nanos":  TimestampNanos(math.MaxInt64),
++		"timestamp_ntz_ns": TimestampNTZNanos(-1),
++		"time":             Time(86399999999),
++		"uuid":             UUID(uuid.MustParse("f24f9b64-81fa-49d1-b74e-8c09a6e31c56")),
++		"string_empty":     String(""),
++		"string_63":        String(strings.Repeat("a", 63)),
++		"string_64":        String(strings.Repeat("a", 64)),
++		"string_multibyte": String(strings.Repeat("√©", 31) + "e"), // 63 bytes with a multibyte rune at the boundary
++		"binary_empty":     Binary(nil),
++		"binary_1":         Binary([]byte{0}),
++		"array_empty":      MakeArray(nil),
++		"array_one":        MakeArray([]Value{Null()}),
++		"object_empty":     MakeObject(nil),
++		"object_one":       MakeObject([]Field{{Name: "a", Value: Int8(1)}}),
++		"object_unsorted_input": MakeObject([]Field{
++			{Name: "z", Value: Int8(1)},
++			{Name: "a", Value: Int8(2)},
++			{Name: "m", Value: String(long)},
++		}),
++		"nested": MakeObject([]Field{
++			{Name: "arr", Value: MakeArray([]Value{
++				MakeObject([]Field{{Name: "deep", Value: MakeArray([]Value{String("s"), Null()})}}),
++				Binary(make([]byte, 300)),
++			})},
++			{Name: "s", Value: String(long)},
++		}),
++	}
++
++	// Element counts crossing the is_large boundary (255 ‚Üí 256).
++	elems := make([]Value, 256)
++	for i := range elems {
++		elems[i] = Int8(int8(i))
++	}
++	corpus["array_255"] = MakeArray(elems[:255])
++	corpus["array_256"] = MakeArray(elems)
++
++	fields := make([]Field, 256)
++	for i := range fields {
++		fields[i] = Field{Name: fmt.Sprintf("f%03d", i), Value: Int8(int8(i))}
++	}
++	corpus["object_255"] = MakeObject(fields[:255])
++	corpus["object_256"] = MakeObject(fields)
++
++	// Value regions crossing offset-size boundaries: 1‚Üí2 bytes at 255/256,
++	// 2‚Üí3 bytes at 65535/65536.
++	for _, size := range []int{255, 256, 65535, 65536} {
++		pad := size - 5 // 5 bytes of binary primitive overhead (header + length)
++		corpus[fmt.Sprintf("array_region_%d", size)] = MakeArray([]Value{Binary(make([]byte, pad))})
++		corpus[fmt.Sprintf("object_region_%d", size)] = MakeObject([]Field{{Name: "a", Value: Binary(make([]byte, pad))}})
++	}
++
++	// Field ids crossing the 1-byte boundary: an object using dictionary
++	// entries above id 255 must switch to 2-byte field ids.
++	bigDict := make([]Field, 300)
++	for i := range bigDict {
++		bigDict[i] = Field{Name: fmt.Sprintf("k%03d", i), Value: Null()}
++	}
++	corpus["object_field_ids_2byte"] = MakeObject(bigDict)
++
++	// Metadata offset-size boundaries: total dictionary string bytes
++	// crossing 255/256 and 65535/65536.
++	for _, size := range []int{255, 256, 65535, 65536} {
++		corpus[fmt.Sprintf("metadata_region_%d", size)] = MakeObject([]Field{
++			{Name: strings.Repeat("k", size-1), Value: Null()},
++			{Name: "v", Value: Null()},
++		})
++	}
++
++	return corpus
++}
++
++// TestCodecGrammarInvariants runs the invariant battery over the
++// deterministic boundary corpus.
++func TestCodecGrammarInvariants(t *testing.T) {
++	for name, v := range corpusValues() {
++		t.Run(name, func(t *testing.T) {
++			checkCodecInvariants(t, v)
++		})
++	}
++}
++
++// TestDecodeNonCanonicalInputs pins the leniency half of the Decode
++// contract: input that is non-canonical but unambiguous under the spec
++// grammar must decode. The encoder never produces these layouts, so they
++// only get coverage here.
++func TestDecodeNonCanonicalInputs(t *testing.T) {
++	tests := []struct {
++		name  string
++		meta  Metadata
++		value []byte
++		want  Value
++	}{
++		{
++			// The spec allows the long string form for any length; the
++			// encoder only uses it above 63 bytes.
++			name:  "long-form empty string",
++			value: []byte{0x40, 0x00, 0x00, 0x00, 0x00},
++			want:  String(""),
++		},
++		{
++			name:  "long-form short string",
++			value: []byte{0x40, 0x02, 0x00, 0x00, 0x00, 'h', 'i'},
++			want:  String("hi"),
++		},
++		{
++			// is_large with a small element count is wasteful but legal.
++			// Array header: basic=3, offset_size_minus_one=0, is_large=1
++			// (bit 4): 0x13. 4-byte num_elements=1, offsets {0,1}, null.
++			name:  "is_large array with one element",
++			value: []byte{0x13, 0x01, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00},
++			want:  MakeArray([]Value{Null()}),
++		},
++		{
++			// Object header: basic=2, field_offset_size_minus_one=0,
++			// field_id_size_minus_one=0, is_large=1 (bit 6): 0x42.
++			name:  "is_large object with one field",
++			meta:  Metadata{Strings: []string{"a"}},
++			value: []byte{0x42, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00},
++			want:  MakeObject([]Field{{Name: "a", Value: Null()}}),
++		},
++		{
++			// 4-byte offsets for a tiny array: legal, never emitted.
++			// Array header: basic=3, offset_size_minus_one=3: 0x0F.
++			name:  "oversized offsets",
++			value: []byte{0x0F, 0x01, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00},
++			want:  MakeArray([]Value{Null()}),
++		},
++	}
++	for _, tt := range tests {
++		t.Run(tt.name, func(t *testing.T) {
++			got, err := Decode(tt.meta, tt.value)
++			if err != nil {
++				t.Fatalf("Decode: %v", err)
++			}
++			if !got.Equal(tt.want) {
++				t.Errorf("decoded value:\n got: %#v\nwant: %#v", got.GoValue(), tt.want.GoValue())
++			}
++		})
++	}
++}
++
++// TestCodecGrammarInvariantsRandomized runs the same battery over values
++// from the fuzz generator, seeded deterministically so failures reproduce.
++func TestCodecGrammarInvariantsRandomized(t *testing.T) {
++	rng := rand.New(rand.NewPCG(0x9E3779B9, 0x7F4A7C15))
++	for i := range 300 {
++		raw := make([]byte, 200)
++		for j := range raw {
++			raw[j] = byte(rng.Uint32())
++		}
++		v, _ := arbitraryValue(raw, 0)
++		t.Run(fmt.Sprintf("seed_%03d", i), func(t *testing.T) {
++			checkCodecInvariants(t, v)
++		})
++	}
++}
+diff --git a/variant/decoding_test.go b/variant/decoding_test.go
+new file mode 100644
+index 0000000..3d9c9b4
+--- /dev/null
++++ b/variant/decoding_test.go
+@@ -0,0 +1,126 @@
++package variant
++
++import (
++	"strings"
++	"testing"
++)
++
++// TestDecodeRejectsCorruptSizes verifies that inputs declaring more elements
++// than the data can possibly hold are rejected before any allocation is
++// sized from them. Element counts and dictionary sizes are attacker
++// controlled; decoding a 5-byte value must never allocate gigabytes (found
++// by fuzzing).
++func TestDecodeRejectsCorruptSizes(t *testing.T) {
++	tests := []struct {
++		name    string
++		meta    Metadata
++		value   []byte
++		wantErr string
++	}{
++		{
++			// Object header with is_large=1 declaring 2^31-1 fields,
++			// followed by no field data at all.
++			name:    "object element count exceeds input",
++			value:   []byte{0x42, 0xFF, 0xFF, 0xFF, 0x7F},
++			wantErr: "element count",
++		},
++		{
++			// Array header with is_large=1 declaring 2^31-1 elements.
++			name:    "array element count exceeds input",
++			value:   []byte{0x13, 0xFF, 0xFF, 0xFF, 0x7F},
++			wantErr: "element count",
++		},
++		{
++			// Object with two fields that both reference dictionary entry 0
++			// ("a"): the spec requires field names to be unique within an
++			// object. Layout: header, num_elements=2, field_ids{0,0},
++			// offsets{0,1,2}, values{null,null}.
++			name:    "duplicate object field names",
++			meta:    Metadata{Strings: []string{"a"}},
++			value:   []byte{0x02, 0x02, 0x00, 0x00, 0x00, 0x01, 0x02, 0x00, 0x00},
++			wantErr: "duplicate object field",
++		},
++		{
++			// Fields named {b, a, b}: the duplicate is not adjacent, so it
++			// is only caught by the map-based check that kicks in when the
++			// field names violate the spec's lexicographic order. Layout:
++			// header, num_elements=3, field_ids{1,0,1}, offsets{0,1,2,3},
++			// values{null,null,null}.
++			name:    "duplicate object field names out of order",
++			meta:    Metadata{Strings: []string{"a", "b"}},
++			value:   []byte{0x02, 0x03, 0x01, 0x00, 0x01, 0x00, 0x01, 0x02, 0x03, 0x00, 0x00, 0x00},
++			wantErr: "duplicate object field",
++		},
++	}
++	for _, tt := range tests {
++		t.Run(tt.name, func(t *testing.T) {
++			_, err := Decode(tt.meta, tt.value)
++			if err == nil {
++				t.Fatalf("Decode succeeded, want error containing %q", tt.wantErr)
++			}
++			if !strings.Contains(err.Error(), tt.wantErr) {
++				t.Fatalf("Decode error = %q, want error containing %q", err, tt.wantErr)
++			}
++		})
++	}
++}
++
++// TestDecodeUnsortedObjectFields verifies that objects whose field names are
++// not in lexicographic order still decode: the spec requires writers to sort,
++// but readers stay lenient as long as the names are unique.
++func TestDecodeUnsortedObjectFields(t *testing.T) {
++	// Fields named {b, a}. Layout: header, num_elements=2, field_ids{1,0},
++	// offsets{0,1,2}, values{null,null}.
++	meta := Metadata{Strings: []string{"a", "b"}}
++	value := []byte{0x02, 0x02, 0x01, 0x00, 0x00, 0x01, 0x02, 0x00, 0x00}
++
++	got, err := Decode(meta, value)
++	if err != nil {
++		t.Fatalf("Decode: %v", err)
++	}
++	want := MakeObject([]Field{
++		{Name: "a", Value: Null()},
++		{Name: "b", Value: Null()},
++	})
++	if !got.Equal(want) {
++		t.Errorf("decoded value mismatch:\n got: %#v\nwant: %#v", got.GoValue(), want.GoValue())
++	}
++}
++
++// TestDecodeMetadataRejectsCorruptSizes verifies that a metadata header
++// declaring a dictionary larger than the input is rejected before the
++// offset slice is allocated.
++func TestDecodeMetadataRejectsCorruptSizes(t *testing.T) {
++	// Version 1, 1-byte offsets, dictionary_size=200, then nothing.
++	_, err := DecodeMetadata([]byte{0x01, 0xC8})
++	if err == nil {
++		t.Fatal("DecodeMetadata succeeded, want dictionary size error")
++	}
++	if !strings.Contains(err.Error(), "dictionary size") {
++		t.Fatalf("DecodeMetadata error = %q, want dictionary size error", err)
++	}
++}
++
++// TestDecodeRejectsInvalidUTF8 verifies that strings are validated on
++// decode: the spec requires variant strings and metadata dictionary entries
++// to be valid UTF-8. 0xFF can never appear in UTF-8 text.
++func TestDecodeRejectsInvalidUTF8(t *testing.T) {
++	t.Run("short string", func(t *testing.T) {
++		// Short-string header with length 1, followed by 0xFF.
++		if _, err := Decode(Metadata{}, []byte{0x05, 0xFF}); err == nil {
++			t.Fatal("Decode succeeded, want invalid UTF-8 error")
++		}
++	})
++	t.Run("string primitive", func(t *testing.T) {
++		// String primitive (type 16) with 4-byte length 1, followed by 0xFF.
++		if _, err := Decode(Metadata{}, []byte{0x40, 0x01, 0x00, 0x00, 0x00, 0xFF}); err == nil {
++			t.Fatal("Decode succeeded, want invalid UTF-8 error")
++		}
++	})
++	t.Run("metadata dictionary entry", func(t *testing.T) {
++		// Dictionary with one 1-byte string 0xFF.
++		if _, err := DecodeMetadata([]byte{0x01, 0x01, 0x00, 0x01, 0xFF}); err == nil {
++			t.Fatal("DecodeMetadata succeeded, want invalid UTF-8 error")
++		}
++	})
++}
+diff --git a/variant/fuzz_test.go b/variant/fuzz_test.go
+new file mode 100644
+index 0000000..a6151ee
+--- /dev/null
++++ b/variant/fuzz_test.go
+@@ -0,0 +1,231 @@
++package variant
++
++import (
++	"encoding/binary"
++	"math"
++	"os"
++	"path/filepath"
++	"strings"
++	"testing"
++
++	"github.com/google/uuid"
++)
++
++// FuzzDecodeMetadata verifies that DecodeMetadata never panics or succeeds
++// with out-of-range results on arbitrary input.
++func FuzzDecodeMetadata(f *testing.F) {
++	f.Add([]byte{0x01, 0x00, 0x00})
++	f.Add([]byte{})
++	if paths, err := filepath.Glob(filepath.Join("testdata", "spec", "*.metadata")); err == nil {
++		for _, p := range paths {
++			if data, err := os.ReadFile(p); err == nil {
++				f.Add(data)
++			}
++		}
++	}
++	f.Fuzz(func(t *testing.T, data []byte) {
++		m, err := DecodeMetadata(data)
++		if err != nil {
++			return
++		}
++		for i := range m.Strings {
++			if _, err := m.Lookup(i); err != nil {
++				t.Fatalf("Lookup(%d) failed on successfully decoded metadata: %v", i, err)
++			}
++		}
++	})
++}
++
++// FuzzDecode verifies that Decode never panics on arbitrary value bytes, and
++// that every value it accepts survives re-encoding unchanged. Values are
++// decoded against both an empty dictionary and a small populated one, so
++// field ID resolution failures are exercised alongside successful lookups.
++func FuzzDecode(f *testing.F) {
++	f.Add([]byte{0x00})
++	f.Add([]byte{})
++	if paths, err := filepath.Glob(filepath.Join("testdata", "spec", "*.value")); err == nil {
++		for _, p := range paths {
++			if data, err := os.ReadFile(p); err == nil {
++				f.Add(data)
++			}
++		}
++	}
++	dicts := []Metadata{{}, {Strings: []string{"a", "b", "c"}}}
++	f.Fuzz(func(t *testing.T, data []byte) {
++		for _, meta := range dicts {
++			v, err := Decode(meta, data)
++			if err != nil {
++				continue
++			}
++			var b MetadataBuilder
++			encoded := Encode(&b, v)
++			m2, _ := b.Build()
++			v2, err := Decode(m2, encoded)
++			if err != nil {
++				t.Fatalf("re-encoded value failed to decode: %v", err)
++			}
++			if !v.Equal(v2) {
++				t.Fatalf("round-trip mismatch:\n got: %#v\nwant: %#v", v2.GoValue(), v.GoValue())
++			}
++		}
++	})
++}
++
++// arbitraryValue builds a Value tree from fuzz input, consuming bytes from
++// data as it goes and returning the remainder. It can produce every
++// primitive type plus nested objects and arrays. Generated values are
++// always legal to encode: strings are forced to valid UTF-8 and object
++// field names are deduplicated, since the decoder rejects both.
++func arbitraryValue(data []byte, depth int) (Value, []byte) {
++	take := func(n int) []byte {
++		b := make([]byte, n)
++		n = min(n, len(data))
++		copy(b, data[:n])
++		data = data[n:]
++		return b
++	}
++	u32 := func() uint32 { return binary.LittleEndian.Uint32(take(4)) }
++	u64 := func() uint64 { return binary.LittleEndian.Uint64(take(8)) }
++	str := func(n int) string { return strings.ToValidUTF8(string(take(n)), "?") }
++
++	if len(data) == 0 {
++		return Null(), nil
++	}
++	tag := data[0]
++	data = data[1:]
++
++	// Beyond maxDepth only primitive kinds are generated, so trees stay
++	// small regardless of input.
++	const maxDepth, primitiveKinds = 6, 21
++	kinds := byte(primitiveKinds + 2)
++	if depth >= maxDepth {
++		kinds = primitiveKinds
++	}
++	switch tag % kinds {
++	case 0:
++		return Null(), data
++	case 1:
++		return Bool(true), data
++	case 2:
++		return Bool(false), data
++	case 3:
++		return Int8(int8(take(1)[0])), data
++	case 4:
++		return Int16(int16(binary.LittleEndian.Uint16(take(2)))), data
++	case 5:
++		return Int32(int32(u32())), data
++	case 6:
++		return Int64(int64(u64())), data
++	case 7:
++		return Float(math.Float32frombits(u32())), data
++	case 8:
++		return Double(math.Float64frombits(u64())), data
++	case 9:
++		return Decimal4(int32(u32()), take(1)[0]), data
++	case 10:
++		return Decimal8(int64(u64()), take(1)[0]), data
++	case 11:
++		var d [16]byte
++		copy(d[:], take(16))
++		return Decimal16(d, take(1)[0]), data
++	case 12:
++		return Date(int32(u32())), data
++	case 13:
++		return Timestamp(int64(u64())), data
++	case 14:
++		return TimestampNTZ(int64(u64())), data
++	case 15:
++		return TimestampNanos(int64(u64())), data
++	case 16:
++		return TimestampNTZNanos(int64(u64())), data
++	case 17:
++		return Time(int64(u64())), data
++	case 18:
++		var u uuid.UUID
++		copy(u[:], take(16))
++		return UUID(u), data
++	case 19:
++		// Lengths up to 95 cross the 64-byte short string boundary.
++		return String(str(int(take(1)[0] % 96))), data
++	case 20:
++		return Binary(take(int(take(1)[0] % 32))), data
++	case 21:
++		elems := make([]Value, take(1)[0]%5)
++		for i := range elems {
++			elems[i], data = arbitraryValue(data, depth+1)
++		}
++		return MakeArray(elems), data
++	default:
++		n := int(take(1)[0] % 5)
++		fields := make([]Field, 0, n)
++		seen := make(map[string]bool, n)
++		for range n {
++			name := str(int(take(1)[0] % 8))
++			var v Value
++			v, data = arbitraryValue(data, depth+1)
++			if !seen[name] {
++				seen[name] = true
++				fields = append(fields, Field{Name: name, Value: v})
++			}
++		}
++		return MakeObject(fields), data
++	}
++}
++
++// FuzzEncodeRoundTrip drives the encoder with arbitrary structured values
++// rather than arbitrary bytes. The decoder-driven fuzzers above only reach
++// Encode with values the decoder already accepted; this target covers
++// encoder inputs they rarely produce, such as deeply nested structures,
++// NaN payloads, and every primitive type. Any generated value must encode,
++// decode, and compare equal.
++func FuzzEncodeRoundTrip(f *testing.F) {
++	f.Add([]byte{})
++	// An object {a: 42, b: [int64]} followed by trailing bytes.
++	f.Add([]byte{22, 3, 1, 'a', 3, 42, 1, 'b', 21, 2, 6, 1, 2, 3, 4, 5, 6, 7, 8})
++	f.Fuzz(func(t *testing.T, data []byte) {
++		v, _ := arbitraryValue(data, 0)
++		var b MetadataBuilder
++		encoded := Encode(&b, v)
++		m, _ := b.Build()
++		decoded, err := Decode(m, encoded)
++		if err != nil {
++			t.Fatalf("decoding encoded value failed: %v", err)
++		}
++		if !decoded.Equal(v) {
++			t.Fatalf("round-trip mismatch:\n got: %#v\nwant: %#v", decoded.GoValue(), v.GoValue())
++		}
++	})
++}
++
++// FuzzMetadataValueRoundTrip decodes a (metadata, value) pair and, on
++// success, re-encodes and compares for equality.
++func FuzzMetadataValueRoundTrip(f *testing.F) {
++	names := []string{"object_nested", "array_nested", "primitive_int8"}
++	for _, name := range names {
++		meta, err1 := os.ReadFile(filepath.Join("testdata", "spec", name+".metadata"))
++		val, err2 := os.ReadFile(filepath.Join("testdata", "spec", name+".value"))
++		if err1 == nil && err2 == nil {
++			f.Add(meta, val)
++		}
++	}
++	f.Fuzz(func(t *testing.T, metaBytes, valueBytes []byte) {
++		m, err := DecodeMetadata(metaBytes)
++		if err != nil {
++			return
++		}
++		v, err := Decode(m, valueBytes)
++		if err != nil {
++			return
++		}
++		var b MetadataBuilder
++		encoded := Encode(&b, v)
++		m2, _ := b.Build()
++		v2, err := Decode(m2, encoded)
++		if err != nil {
++			t.Fatalf("re-encoded value failed to decode: %v", err)
++		}
++		if !v.Equal(v2) {
++			t.Fatalf("round-trip mismatch:\n got: %#v\nwant: %#v", v2.GoValue(), v.GoValue())
++		}
++	})
++}
+diff --git a/variant/marshal_test.go b/variant/marshal_test.go
+index 6e2a599..c73cf80 100644
+--- a/variant/marshal_test.go
++++ b/variant/marshal_test.go
+@@ -2,6 +2,7 @@ package variant
+ 
+ import (
+ 	"testing"
++	"time"
+ 
+ 	"github.com/google/uuid"
+ )
+@@ -207,6 +208,62 @@ func TestMarshalStructSkipField(t *testing.T) {
+ 	}
+ }
+ 
++// TestMarshalTimeTime verifies that time.Time maps to timestamp primitives.
++// time.Time has no exported fields, so the reflection-based marshaler used
++// to encode it as an empty object ‚Äî silent data loss. Instants with whole
++// microseconds map to timestamp(MICROS, UTC) (type 12); sub-microsecond
++// instants in the nanos-representable range map to timestamp(NANOS, UTC)
++// (type 18).
++func TestMarshalTimeTime(t *testing.T) {
++	tests := []struct {
++		name     string
++		input    time.Time
++		wantType PrimitiveType
++	}{
++		{
++			name:     "microsecond precision",
++			input:    time.Date(2025, 4, 16, 12, 34, 56, 780_000_000, time.UTC),
++			wantType: PrimitiveTimestamp,
++		},
++		{
++			name:     "nanosecond precision",
++			input:    time.Date(2024, 11, 7, 12, 33, 54, 123_456_789, time.UTC),
++			wantType: PrimitiveTimestampNanos,
++		},
++		{
++			name:     "non-UTC zone keeps the instant",
++			input:    time.Date(2025, 4, 16, 12, 34, 56, 0, time.FixedZone("EDT", -4*3600)),
++			wantType: PrimitiveTimestamp,
++		},
++	}
++	for _, tt := range tests {
++		t.Run(tt.name, func(t *testing.T) {
++			meta, val, err := Marshal(tt.input)
++			if err != nil {
++				t.Fatalf("Marshal: %v", err)
++			}
++			m, err := DecodeMetadata(meta)
++			if err != nil {
++				t.Fatalf("DecodeMetadata: %v", err)
++			}
++			decoded, err := Decode(m, val)
++			if err != nil {
++				t.Fatalf("Decode: %v", err)
++			}
++			if decoded.Type() != tt.wantType {
++				t.Fatalf("primitive type = %d, want %d", decoded.Type(), tt.wantType)
++			}
++			got, ok := decoded.GoValue().(time.Time)
++			if !ok {
++				t.Fatalf("GoValue() = %T, want time.Time", decoded.GoValue())
++			}
++			if !got.Equal(tt.input) {
++				t.Errorf("round-trip instant = %v, want %v", got, tt.input)
++			}
++		})
++	}
++}
++
+ func TestMarshalNested(t *testing.T) {
+ 	input := map[string]any{
+ 		"outer": map[string]any{
+diff --git a/variant/spec_conformance_test.go b/variant/spec_conformance_test.go
+new file mode 100644
+index 0000000..f325e03
+--- /dev/null
++++ b/variant/spec_conformance_test.go
+@@ -0,0 +1,301 @@
++package variant
++
++import (
++	"encoding/binary"
++	"os"
++	"path/filepath"
++	"strings"
++	"testing"
++	"time"
++
++	"github.com/google/uuid"
++)
++
++// The testdata/spec directory contains the canonical Variant binary encoding
++// examples from https://github.com/apache/parquet-testing (the variant/
++// directory, vendored at commit 1a2a75127be06fc0123f03ebd36c966f7beda27d).
++// Each case is a pair of files: <name>.metadata holds the binary contents of
++// the metadata column, and <name>.value holds the binary contents of the
++// value column. Expected values are documented in data_dictionary.json and
++// in the regen.py generator script from that repository.
++
++func mustLoadSpecCase(t testing.TB, name string) (metadata, value []byte) {
++	t.Helper()
++	metadata, err := os.ReadFile(filepath.Join("testdata", "spec", name+".metadata"))
++	if err != nil {
++		t.Fatalf("reading metadata: %v", err)
++	}
++	value, err = os.ReadFile(filepath.Join("testdata", "spec", name+".value"))
++	if err != nil {
++		t.Fatalf("reading value: %v", err)
++	}
++	return metadata, value
++}
++
++func decimal16FromInt64(v int64) [16]byte {
++	var b [16]byte
++	binary.LittleEndian.PutUint64(b[:8], uint64(v))
++	if v < 0 {
++		for i := 8; i < 16; i++ {
++			b[i] = 0xFF
++		}
++	}
++	return b
++}
++
++// specExpectedValues returns the expected decoded variant.Value for every
++// case in testdata/spec. Values were derived from the regen.py script in
++// apache/parquet-testing (Spark 4.0) and verified against hex dumps of the
++// binary files.
++func specExpectedValues() map[string]Value {
++	mustParse := func(layout, s string) time.Time {
++		ts, err := time.Parse(layout, s)
++		if err != nil {
++			panic(err)
++		}
++		return ts
++	}
++
++	// regen.py inserts '2025-04-16T12:34:56.78'::Timestamp with a session
++	// time zone of -04:00 (per data_dictionary.json), so the instant is
++	// 16:34:56.78 UTC.
++	tsMicros := mustParse(time.RFC3339, "2025-04-16T12:34:56.78-04:00").UnixMicro()
++	tsNTZMicros := mustParse(time.RFC3339, "2025-04-16T12:34:56.78Z").UnixMicro()
++	tsNanos := mustParse(time.RFC3339, "2024-11-07T12:33:54.123456789Z").UnixNano()
++	dateDays := int32(mustParse(time.DateOnly, "2025-04-16").Unix() / 86400)
++	// 12:33:54.123456 since midnight, in microseconds.
++	timeMicros := int64((12*3600+33*60+54))*1_000_000 + 123456
++
++	return map[string]Value{
++		"primitive_null":          Null(),
++		"primitive_boolean_true":  Bool(true),
++		"primitive_boolean_false": Bool(false),
++		"primitive_int8":          Int8(42),
++		"primitive_int16":         Int16(1234),
++		"primitive_int32":         Int32(123456),
++		"primitive_int64":         Int64(1234567890123456789),
++		"primitive_float":         Float(1234567890.1234),
++		"primitive_double":        Double(1234567890.1234),
++		"primitive_decimal4":      Decimal4(1234, 2),
++		"primitive_decimal8":      Decimal8(1234567890, 2),
++		"primitive_decimal16":     Decimal16(decimal16FromInt64(1234567891234567890), 2),
++		"primitive_date":          Date(dateDays),
++		"primitive_timestamp":     Timestamp(tsMicros),
++		"primitive_timestampntz":  TimestampNTZ(tsNTZMicros),
++		"primitive_time":          Time(timeMicros),
++		// Nanosecond-precision timestamps (primitive type IDs 18 and 19).
++		"primitive_timestamp_nanos":    TimestampNanos(tsNanos),
++		"primitive_timestampntz_nanos": TimestampNTZNanos(tsNanos),
++		"primitive_uuid":               UUID(uuid.MustParse("f24f9b64-81fa-49d1-b74e-8c09a6e31c56")),
++		"primitive_binary":             Binary([]byte{0x03, 0x13, 0x37, 0xde, 0xad, 0xbe, 0xef, 0xca, 0xfe}),
++		"primitive_string":             String("This string is longer than 64 bytes and therefore does not fit in a short_string and it also includes several non ascii characters such as üê¢, üíñ, ‚ô•Ô∏è, üé£ and ü§¶!!"),
++		"long_string":                  String("This string is for sure and certainly longer than 64 bytes and it also includes several non ascii characters such as üê¢, üíñ, ‚ô•Ô∏è, üé£ and ü§¶!!"),
++		"short_string":                 String("Less than 64 bytes (‚ù§Ô∏è with utf8)"),
++
++		"object_empty": MakeObject(nil),
++		// Note: Spark's parse_json maps JSON numbers with a fractional part
++		// to decimals, and integers to the narrowest int type.
++		"object_primitive": MakeObject([]Field{
++			{Name: "int_field", Value: Int8(1)},
++			{Name: "double_field", Value: Decimal4(123456789, 8)},
++			{Name: "boolean_true_field", Value: Bool(true)},
++			{Name: "boolean_false_field", Value: Bool(false)},
++			{Name: "string_field", Value: String("Apache Parquet")},
++			{Name: "null_field", Value: Null()},
++			{Name: "timestamp_field", Value: String("2025-04-16T12:34:56.78")},
++		}),
++		"object_nested": MakeObject([]Field{
++			{Name: "id", Value: Int8(1)},
++			{Name: "species", Value: MakeObject([]Field{
++				{Name: "name", Value: String("lava monster")},
++				{Name: "population", Value: Int16(6789)},
++			})},
++			{Name: "observation", Value: MakeObject([]Field{
++				{Name: "time", Value: String("12:34:56")},
++				{Name: "location", Value: String("In the Volcano")},
++				{Name: "value", Value: MakeObject([]Field{
++					{Name: "temperature", Value: Int8(123)},
++					{Name: "humidity", Value: Int16(456)},
++				})},
++			})},
++		}),
++
++		"array_empty":     MakeArray(nil),
++		"array_primitive": MakeArray([]Value{Int8(2), Int8(1), Int8(5), Int8(9)}),
++		"array_nested": MakeArray([]Value{
++			MakeObject([]Field{
++				{Name: "id", Value: Int8(1)},
++				{Name: "thing", Value: MakeObject([]Field{
++					{Name: "names", Value: MakeArray([]Value{
++						String("Contrarian"), String("Spider"),
++					})},
++				})},
++			}),
++			Null(),
++			MakeObject([]Field{
++				{Name: "id", Value: Int8(2)},
++				{Name: "names", Value: MakeArray([]Value{
++					String("Apple"), String("Ray"), Null(),
++				})},
++				{Name: "type", Value: String("if")},
++			}),
++		}),
++	}
++}
++
++// TestSpecConformanceDecode decodes each canonical binary case from
++// apache/parquet-testing and verifies the result matches the documented
++// expected value exactly (including the primitive type ID). Every vendored
++// case must have an expected value: a file without one fails the test rather
++// than being silently skipped.
++func TestSpecConformanceDecode(t *testing.T) {
++	expected := specExpectedValues()
++
++	paths, err := filepath.Glob(filepath.Join("testdata", "spec", "*.value"))
++	if err != nil || len(paths) == 0 {
++		t.Fatalf("globbing testdata/spec: %v (%d files)", err, len(paths))
++	}
++	for _, p := range paths {
++		name := strings.TrimSuffix(filepath.Base(p), ".value")
++		if _, ok := expected[name]; !ok {
++			t.Errorf("testdata/spec/%s has no expected value in specExpectedValues", name)
++		}
++	}
++
++	for name, want := range expected {
++		t.Run(name, func(t *testing.T) {
++			metadataBytes, valueBytes := mustLoadSpecCase(t, name)
++
++			m, err := DecodeMetadata(metadataBytes)
++			if err != nil {
++				t.Fatalf("DecodeMetadata: %v", err)
++			}
++			got, err := Decode(m, valueBytes)
++			if err != nil {
++				t.Fatalf("Decode: %v", err)
++			}
++			if !got.Equal(want) {
++				t.Errorf("decoded value mismatch:\n got: %#v\nwant: %#v", got.GoValue(), want.GoValue())
++			}
++		})
++	}
++}
++
++// TestSpecConformanceRoundTrip decodes each canonical binary case, re-encodes
++// it with this package's encoder, decodes the re-encoded bytes, and verifies
++// the value survives unchanged. This validates the encoder against
++// spec-generated data for every type.
++func TestSpecConformanceRoundTrip(t *testing.T) {
++	for name := range specExpectedValues() {
++		t.Run(name, func(t *testing.T) {
++			metadataBytes, valueBytes := mustLoadSpecCase(t, name)
++
++			m, err := DecodeMetadata(metadataBytes)
++			if err != nil {
++				t.Fatalf("DecodeMetadata: %v", err)
++			}
++			original, err := Decode(m, valueBytes)
++			if err != nil {
++				t.Fatalf("Decode: %v", err)
++			}
++
++			var b MetadataBuilder
++			reencoded := Encode(&b, original)
++			m2, _ := b.Build()
++
++			decoded, err := Decode(m2, reencoded)
++			if err != nil {
++				t.Fatalf("Decode(re-encoded): %v", err)
++			}
++			if !original.Equal(decoded) {
++				t.Errorf("round-trip mismatch:\n got: %#v\nwant: %#v", decoded.GoValue(), original.GoValue())
++			}
++		})
++	}
++}
++
++// TestSpecConformanceMetadataRoundTrip verifies that re-encoding the decoded
++// metadata produces a dictionary that can resolve all the same strings.
++func TestSpecConformanceMetadataRoundTrip(t *testing.T) {
++	for name := range specExpectedValues() {
++		t.Run(name, func(t *testing.T) {
++			metadataBytes, _ := mustLoadSpecCase(t, name)
++
++			m, err := DecodeMetadata(metadataBytes)
++			if err != nil {
++				t.Fatalf("DecodeMetadata: %v", err)
++			}
++
++			var b MetadataBuilder
++			for _, s := range m.Strings {
++				b.Add(s)
++			}
++			_, encoded := b.Build()
++
++			m2, err := DecodeMetadata(encoded)
++			if err != nil {
++				t.Fatalf("DecodeMetadata(re-encoded): %v", err)
++			}
++			if len(m.Strings) != len(m2.Strings) {
++				t.Fatalf("dictionary size mismatch: got %d want %d", len(m2.Strings), len(m.Strings))
++			}
++			for i := range m.Strings {
++				if m.Strings[i] != m2.Strings[i] {
++					t.Errorf("dictionary entry %d mismatch: got %q want %q", i, m2.Strings[i], m.Strings[i])
++				}
++			}
++		})
++	}
++}
++
++// BenchmarkDecode decodes every case in the spec corpus per iteration,
++// covering all primitive types plus nested objects and arrays. Validation
++// added to the decode path (UTF-8 checks, size checks) shows up here.
++func BenchmarkDecode(b *testing.B) {
++	type specCase struct {
++		meta  Metadata
++		value []byte
++	}
++	var cases []specCase
++	for name := range specExpectedValues() {
++		metadataBytes, valueBytes := mustLoadSpecCase(b, name)
++		m, err := DecodeMetadata(metadataBytes)
++		if err != nil {
++			b.Fatalf("DecodeMetadata(%s): %v", name, err)
++		}
++		cases = append(cases, specCase{meta: m, value: valueBytes})
++	}
++	b.ReportAllocs()
++	for b.Loop() {
++		for _, c := range cases {
++			if _, err := Decode(c.meta, c.value); err != nil {
++				b.Fatal(err)
++			}
++		}
++	}
++}
++
++// BenchmarkEncode encodes every decoded case in the spec corpus per
++// iteration.
++func BenchmarkEncode(b *testing.B) {
++	var values []Value
++	for name := range specExpectedValues() {
++		metadataBytes, valueBytes := mustLoadSpecCase(b, name)
++		m, err := DecodeMetadata(metadataBytes)
++		if err != nil {
++			b.Fatalf("DecodeMetadata(%s): %v", name, err)
++		}
++		v, err := Decode(m, valueBytes)
++		if err != nil {
++			b.Fatalf("Decode(%s): %v", name, err)
++		}
++		values = append(values, v)
++	}
++	b.ReportAllocs()
++	for b.Loop() {
++		for _, v := range values {
++			var mb MetadataBuilder
++			Encode(&mb, v)
++		}
++	}
++}
+diff --git a/variant/testdata/fuzz/FuzzDecode/cb747093f75460a9 b/variant/testdata/fuzz/FuzzDecode/cb747093f75460a9
+new file mode 100644
+index 0000000..3a02de1
+--- /dev/null
++++ b/variant/testdata/fuzz/FuzzDecode/cb747093f75460a9
+@@ -0,0 +1,2 @@
++go test fuzz v1
++[]byte("s üê¢, \xf0 ")
+diff --git a/variant/testdata/fuzz/FuzzDecodeMetadata/86be6fd649314378 b/variant/testdata/fuzz/FuzzDecodeMetadata/86be6fd649314378
+new file mode 100644
+index 0000000..6d9a415
+--- /dev/null
++++ b/variant/testdata/fuzz/FuzzDecodeMetadata/86be6fd649314378
+@@ -0,0 +1,2 @@
++go test fuzz v1
++[]byte("a\x04\x00\x02p“å\x9c\a\f\x10idthingnamestype")
+diff --git a/variant/testdata/fuzz/FuzzMetadataValueRoundTrip/67f3e217b6942f90 b/variant/testdata/fuzz/FuzzMetadataValueRoundTrip/67f3e217b6942f90
+new file mode 100644
+index 0000000..84ab271
+--- /dev/null
++++ b/variant/testdata/fuzz/FuzzMetadataValueRoundTrip/67f3e217b6942f90
+@@ -0,0 +1,3 @@
++go test fuzz v1
++[]byte("\x01\x04\x00\x02\a\f\x1000000000000000 0")
++[]byte("\x02\x02\x03\x00\x06\n\v0000008000\x00")
+diff --git a/variant/testdata/spec/array_empty.metadata b/variant/testdata/spec/array_empty.metadata
+new file mode 100644
+index 0000000000000000000000000000000000000000..12db4781e63a8c821478a5af5c840908f228181d
+GIT binary patch
+literal 3
+KcmZQ%U;qFB1^@y8
+
+literal 0
+HcmV?d00001
+
+diff --git a/variant/testdata/spec/array_empty.value b/variant/testdata/spec/array_empty.value
+new file mode 100644
+index 0000000000000000000000000000000000000000..fd7603414f3bed441af945335286aa4b64914c0a
+GIT binary patch
+literal 3
+KcmZQ(U;qFB3;+ZG
+
+literal 0
+HcmV?d00001
+
+diff --git a/variant/testdata/spec/array_nested.metadata b/variant/testdata/spec/array_nested.metadata
+new file mode 100644
+index 0000000000000000000000000000000000000000..6b96deae6ad1e6110fb137d2d5e1b2bc1eeb80ca
+GIT binary patch
+literal 23
+ecmZQ%VPInC5y(s_$;ix0&r8frEiS1nNCf~p(FW)M
+
+literal 0
+HcmV?d00001
+
+diff --git a/variant/testdata/spec/array_nested.value b/variant/testdata/spec/array_nested.value
+new file mode 100644
+index 0000000000000000000000000000000000000000..e7bd59a764fc1021967d1b2844af333bb5a26b99
+GIT binary patch
+literal 75
+zcmZQ(W>8ggWnyArWMGoxVPs-tVi0F$V&E3ibk5H!DM~ELOw5xEF33ztEn;9|1|e1^
+bF&-w)%rs_Z1~x8kQOAOUoK)VR#7YJLg5(S@
+
+literal 0
+HcmV?d00001
+
+diff --git a/variant/testdata/spec/array_primitive.metadata b/variant/testdata/spec/array_primitive.metadata
+new file mode 100644
+index 0000000000000000000000000000000000000000..12db4781e63a8c821478a5af5c840908f228181d
+GIT binary patch
+literal 3
+KcmZQ%U;qFB1^@y8
+
+literal 0
+HcmV?d00001
+
+diff --git a/variant/testdata/spec/array_primitive.value b/variant/testdata/spec/array_primitive.value
+new file mode 100644
+index 0000000000000000000000000000000000000000..882fda1f2fcf009aebf7097022436058c5166a1c
+GIT binary patch
+literal 15
+WcmZQ(VPIlm<KSW9VdP=u;RFBzR{&iA
+
+literal 0
+HcmV?d00001
+
+diff --git a/variant/testdata/spec/long_string.metadata b/variant/testdata/spec/long_string.metadata
+new file mode 100644
+index 0000000000000000000000000000000000000000..12db4781e63a8c821478a5af5c840908f228181d
+GIT binary patch
+literal 3
+KcmZQ%U;qFB1^@y8
+
+literal 0
+HcmV?d00001
+
+diff --git a/variant/testdata/spec/long_string.value b/variant/testdata/spec/long_string.value
+new file mode 100644
+index 0000000000000000000000000000000000000000..2749c8ebf3e69a0cf8a60d92d80b97ddb493cd27
+GIT binary patch
+literal 157
+zcmW-Z%MHRX5JXeT<enqqOc6A&I7@8FT1&eQQknq70l_H}zZ$5A21p5*Tt+i*Mzgw9
+zRkilPU|EB7C~lh+)+>Xgg=5VWBo2s4I#y&)g5?66A+ybskU`NBg1FeX1sd;IDMFHf
+o%!L5wNy%l_QufXlifKIFnxdz3gU|K(eINd5f1fX>@$stbA9oBrP5=M^
+
+literal 0
+HcmV?d00001
+
+diff --git a/variant/testdata/spec/object_empty.metadata b/variant/testdata/spec/object_empty.metadata
+new file mode 100644
+index 0000000000000000000000000000000000000000..12db4781e63a8c821478a5af5c840908f228181d
+GIT binary patch
+literal 3
+KcmZQ%U;qFB1^@y8
+
+literal 0
+HcmV?d00001
+
+diff --git a/variant/testdata/spec/object_empty.value b/variant/testdata/spec/object_empty.value
+new file mode 100644
+index 0000000000000000000000000000000000000000..aa7650d5edefc154986e199c8ba41b90830ed110
+GIT binary patch
+literal 3
+KcmZQ#U;qFB2>=5C
+
+literal 0
+HcmV?d00001
+
+diff --git a/variant/testdata/spec/object_nested.metadata b/variant/testdata/spec/object_nested.metadata
+new file mode 100644
+index 0000000000000000000000000000000000000000..71548c3255354444ef4ac18ee96476c4915ba5a4
+GIT binary patch
+literal 83
+zcmZSNVqoIr6<1QzGq!WfOero%P0ma$&P&WqEyyn@%}FfD%+JeDDo!mb12ao9b5nEj
+flfmq=#GKO9lGNOS)S|?a(xTLi(%j6H%#um~eLo)g
+
+literal 0
+HcmV?d00001
+
+diff --git a/variant/testdata/spec/object_nested.value b/variant/testdata/spec/object_nested.value
+new file mode 100644
+index 0000000000000000000000000000000000000000..7d05f4b17b1681e34914eb2671eb6cdea4c4557e
+GIT binary patch
+literal 79
+zcmZQ#W?*4tkYsY>VPs-rVrJkKFw99TOH|0s&nqrTEfQ#zVq#`vW#?p&P*F5AvNATY
+iGBvaG%u^`INL2{S&q+?q%V%QZ<X~c8<*61p!3Y2i&kryF
+
+literal 0
+HcmV?d00001
+
+diff --git a/variant/testdata/spec/object_primitive.metadata b/variant/testdata/spec/object_primitive.metadata
+new file mode 100644
+index 0000000000000000000000000000000000000000..1855a304889cb1977df2306c4e25ebf9151129df
+GIT binary patch
+literal 105
+zcmZQ%XW$f7w{i=J&&(@{Ps>crNlD2sP0C4yu#@uhb5axY;!BE3(L~Y`bBdut#U(|V
+ZdFc=hd8Iiy5LQWMZfbE!Vr~J13jo^?C}#iw
+
+literal 0
+HcmV?d00001
+
+diff --git a/variant/testdata/spec/object_primitive.value b/variant/testdata/spec/object_primitive.value
+new file mode 100644
+index 0000000000000000000000000000000000000000..eacd3d9460cb5159847e2ab6c485fef397935b5b
+GIT binary patch
+literal 66
+zcmZQ#XJ%q#U}a(B<X~cu<dQPvVN~D{JsZu=!eQxHkeHm2st}M^R9Ko?!Vqa>U}UOm
+VV4`bi7Gh{*Wo%+)YNlsy0RT+741)jw
+
+literal 0
+HcmV?d00001
+
+diff --git a/variant/testdata/spec/primitive_binary.metadata b/variant/testdata/spec/primitive_binary.metadata
+new file mode 100644
+index 0000000000000000000000000000000000000000..12db4781e63a8c821478a5af5c840908f228181d
+GIT binary patch
+literal 3
+KcmZQ%U;qFB1^@y8
+
+literal 0
+HcmV?d00001
+
+diff --git a/variant/testdata/spec/primitive_binary.value b/variant/testdata/spec/primitive_binary.value
+new file mode 100644
+index 0000000000000000000000000000000000000000..a874b037887dfd7f87b70b35b753db81d8d8f024
+GIT binary patch
+literal 14
+VcmcEFWME)m7B;`PcHjF`{{R;21(N^(
+
+literal 0
+HcmV?d00001
+
+diff --git a/variant/testdata/spec/primitive_boolean_false.metadata b/variant/testdata/spec/primitive_boolean_false.metadata
+new file mode 100644
+index 0000000000000000000000000000000000000000..12db4781e63a8c821478a5af5c840908f228181d
+GIT binary patch
+literal 3
+KcmZQ%U;qFB1^@y8
+
+literal 0
+HcmV?d00001
+
+diff --git a/variant/testdata/spec/primitive_boolean_false.value b/variant/testdata/spec/primitive_boolean_false.value
+new file mode 100644
+index 0000000..5a77f05
+--- /dev/null
++++ b/variant/testdata/spec/primitive_boolean_false.value
+@@ -0,0 +1 @@
++
+\ No newline at end of file
+diff --git a/variant/testdata/spec/primitive_boolean_true.metadata b/variant/testdata/spec/primitive_boolean_true.metadata
+new file mode 100644
+index 0000000000000000000000000000000000000000..12db4781e63a8c821478a5af5c840908f228181d
+GIT binary patch
+literal 3
+KcmZQ%U;qFB1^@y8
+
+literal 0
+HcmV?d00001
+
+diff --git a/variant/testdata/spec/primitive_boolean_true.value b/variant/testdata/spec/primitive_boolean_true.value
+new file mode 100644
+index 0000000..45a8ca0
+--- /dev/null
++++ b/variant/testdata/spec/primitive_boolean_true.value
+@@ -0,0 +1 @@
++
+\ No newline at end of file
+diff --git a/variant/testdata/spec/primitive_date.metadata b/variant/testdata/spec/primitive_date.metadata
+new file mode 100644
+index 0000000000000000000000000000000000000000..12db4781e63a8c821478a5af5c840908f228181d
+GIT binary patch
+literal 3
+KcmZQ%U;qFB1^@y8
+
+literal 0
+HcmV?d00001
+
+diff --git a/variant/testdata/spec/primitive_date.value b/variant/testdata/spec/primitive_date.value
+new file mode 100644
+index 0000000000000000000000000000000000000000..bf2bb0747742c3862a1ea737774b6cfad01c8846
+GIT binary patch
+literal 5
+McmdOS<j24O00mP4T>t<8
+
+literal 0
+HcmV?d00001
+
+diff --git a/variant/testdata/spec/primitive_decimal16.metadata b/variant/testdata/spec/primitive_decimal16.metadata
+new file mode 100644
+index 0000000000000000000000000000000000000000..12db4781e63a8c821478a5af5c840908f228181d
+GIT binary patch
+literal 3
+KcmZQ%U;qFB1^@y8
+
+literal 0
+HcmV?d00001
+
+diff --git a/variant/testdata/spec/primitive_decimal16.value b/variant/testdata/spec/primitive_decimal16.value
+new file mode 100644
+index 0000000000000000000000000000000000000000..3b441af4fdeb306fc4d6c7358e2d2ef6b21a8230
+GIT binary patch
+literal 18
+UcmdO3y0lICz!w1}K?W!Q05pXI%>V!Z
+
+literal 0
+HcmV?d00001
+
+diff --git a/variant/testdata/spec/primitive_decimal4.metadata b/variant/testdata/spec/primitive_decimal4.metadata
+new file mode 100644
+index 0000000000000000000000000000000000000000..12db4781e63a8c821478a5af5c840908f228181d
+GIT binary patch
+literal 3
+KcmZQ%U;qFB1^@y8
+
+literal 0
+HcmV?d00001
+
+diff --git a/variant/testdata/spec/primitive_decimal4.value b/variant/testdata/spec/primitive_decimal4.value
+new file mode 100644
+index 0000000000000000000000000000000000000000..a8dc7f1d231ffe016a8b55ef2f10d97dc391d8a4
+GIT binary patch
+literal 6
+NcmY#jy2Qf3000Ce0Qmp_
+
+literal 0
+HcmV?d00001
+
+diff --git a/variant/testdata/spec/primitive_decimal8.metadata b/variant/testdata/spec/primitive_decimal8.metadata
+new file mode 100644
+index 0000000000000000000000000000000000000000..12db4781e63a8c821478a5af5c840908f228181d
+GIT binary patch
+literal 3
+KcmZQ%U;qFB1^@y8
+
+literal 0
+HcmV?d00001
+
+diff --git a/variant/testdata/spec/primitive_decimal8.value b/variant/testdata/spec/primitive_decimal8.value
+new file mode 100644
+index 0000000000000000000000000000000000000000..41744b5dd4b3f38974ee1ffa0eccaaf3a4532cf2
+GIT binary patch
+literal 10
+PcmY#ky2LcilK}_-4HE&{
+
+literal 0
+HcmV?d00001
+
+diff --git a/variant/testdata/spec/primitive_double.metadata b/variant/testdata/spec/primitive_double.metadata
+new file mode 100644
+index 0000000000000000000000000000000000000000..12db4781e63a8c821478a5af5c840908f228181d
+GIT binary patch
+literal 3
+KcmZQ%U;qFB1^@y8
+
+literal 0
+HcmV?d00001
+
+diff --git a/variant/testdata/spec/primitive_double.value b/variant/testdata/spec/primitive_double.value
+new file mode 100644
+index 0000000..d8eedde
+--- /dev/null
++++ b/variant/testdata/spec/primitive_double.value
+@@ -0,0 +1 @@
++…Âá¥Äe“A
+\ No newline at end of file
+diff --git a/variant/testdata/spec/primitive_float.metadata b/variant/testdata/spec/primitive_float.metadata
+new file mode 100644
+index 0000000000000000000000000000000000000000..12db4781e63a8c821478a5af5c840908f228181d
+GIT binary patch
+literal 3
+KcmZQ%U;qFB1^@y8
+
+literal 0
+HcmV?d00001
+
+diff --git a/variant/testdata/spec/primitive_float.value b/variant/testdata/spec/primitive_float.value
+new file mode 100644
+index 0000000..aeb162a
+--- /dev/null
++++ b/variant/testdata/spec/primitive_float.value
+@@ -0,0 +1 @@
++8,ìN
+\ No newline at end of file
+diff --git a/variant/testdata/spec/primitive_int16.metadata b/variant/testdata/spec/primitive_int16.metadata
+new file mode 100644
+index 0000000000000000000000000000000000000000..12db4781e63a8c821478a5af5c840908f228181d
+GIT binary patch
+literal 3
+KcmZQ%U;qFB1^@y8
+
+literal 0
+HcmV?d00001
+
+diff --git a/variant/testdata/spec/primitive_int16.value b/variant/testdata/spec/primitive_int16.value
+new file mode 100644
+index 0000000..ac699f7
+--- /dev/null
++++ b/variant/testdata/spec/primitive_int16.value
+@@ -0,0 +1 @@
++“
+\ No newline at end of file
+diff --git a/variant/testdata/spec/primitive_int32.metadata b/variant/testdata/spec/primitive_int32.metadata
+new file mode 100644
+index 0000000000000000000000000000000000000000..12db4781e63a8c821478a5af5c840908f228181d
+GIT binary patch
+literal 3
+KcmZQ%U;qFB1^@y8
+
+literal 0
+HcmV?d00001
+
+diff --git a/variant/testdata/spec/primitive_int32.value b/variant/testdata/spec/primitive_int32.value
+new file mode 100644
+index 0000000000000000000000000000000000000000..f6ec47504f2bc50818e0fac46901ea51de95469b
+GIT binary patch
+literal 5
+McmWe}c*Mv600a>MH~;_u
+
+literal 0
+HcmV?d00001
+
+diff --git a/variant/testdata/spec/primitive_int64.metadata b/variant/testdata/spec/primitive_int64.metadata
+new file mode 100644
+index 0000000000000000000000000000000000000000..12db4781e63a8c821478a5af5c840908f228181d
+GIT binary patch
+literal 3
+KcmZQ%U;qFB1^@y8
+
+literal 0
+HcmV?d00001
+
+diff --git a/variant/testdata/spec/primitive_int64.value b/variant/testdata/spec/primitive_int64.value
+new file mode 100644
+index 0000000..ea5d54f
+--- /dev/null
++++ b/variant/testdata/spec/primitive_int64.value
+@@ -0,0 +1 @@
++ÅÈ}Ù"
+\ No newline at end of file
+diff --git a/variant/testdata/spec/primitive_int8.metadata b/variant/testdata/spec/primitive_int8.metadata
+new file mode 100644
+index 0000000000000000000000000000000000000000..12db4781e63a8c821478a5af5c840908f228181d
+GIT binary patch
+literal 3
+KcmZQ%U;qFB1^@y8
+
+literal 0
+HcmV?d00001
+
+diff --git a/variant/testdata/spec/primitive_int8.value b/variant/testdata/spec/primitive_int8.value
+new file mode 100644
+index 0000000..77f9ec5
+--- /dev/null
++++ b/variant/testdata/spec/primitive_int8.value
+@@ -0,0 +1 @@
++*
+\ No newline at end of file
+diff --git a/variant/testdata/spec/primitive_null.metadata b/variant/testdata/spec/primitive_null.metadata
+new file mode 100644
+index 0000000000000000000000000000000000000000..12db4781e63a8c821478a5af5c840908f228181d
+GIT binary patch
+literal 3
+KcmZQ%U;qFB1^@y8
+
+literal 0
+HcmV?d00001
+
+diff --git a/variant/testdata/spec/primitive_null.value b/variant/testdata/spec/primitive_null.value
+new file mode 100644
+index 0000000000000000000000000000000000000000..f76dd238ade08917e6712764a16a22005a50573d
+GIT binary patch
+literal 1
+IcmZPo000310RR91
+
+literal 0
+HcmV?d00001
+
+diff --git a/variant/testdata/spec/primitive_string.metadata b/variant/testdata/spec/primitive_string.metadata
+new file mode 100644
+index 0000000000000000000000000000000000000000..12db4781e63a8c821478a5af5c840908f228181d
+GIT binary patch
+literal 3
+KcmZQ%U;qFB1^@y8
+
+literal 0
+HcmV?d00001
+
+diff --git a/variant/testdata/spec/primitive_string.value b/variant/testdata/spec/primitive_string.value
+new file mode 100644
+index 0000000000000000000000000000000000000000..40da840e50466d139a015e987383a041b9b74c96
+GIT binary patch
+literal 179
+zcmXYqJr2S!3`TntckhUpIRra0iQ7bq63KRvxC9^uB&JIIjm(^f3(zCrA{NVj@3Xyl
+zR#mkOQ9zVq?!dZKaz_jrFvENX>#dRiW^aU;+QJ0B7|KPVjS4XXf`r1l`X8CXCNN1c
+z>r(G6F0>)WWNVfe7bCcUj82J7_AVHOaX4HWtH)CV@ALih+E3H&`ujf)w?|!n0jWPl
+AbN~PV
+
+literal 0
+HcmV?d00001
+
+diff --git a/variant/testdata/spec/primitive_time.metadata b/variant/testdata/spec/primitive_time.metadata
+new file mode 100644
+index 0000000000000000000000000000000000000000..12db4781e63a8c821478a5af5c840908f228181d
+GIT binary patch
+literal 3
+KcmZQ%U;qFB1^@y8
+
+literal 0
+HcmV?d00001
+
+diff --git a/variant/testdata/spec/primitive_time.value b/variant/testdata/spec/primitive_time.value
+new file mode 100644
+index 0000000000000000000000000000000000000000..9fa4fb3f9f7dfc59bbd29dd5c8832a04c04b0f81
+GIT binary patch
+literal 9
+QcmZ=c@JX|Si-Caw020vxvH$=8
+
+literal 0
+HcmV?d00001
+
+diff --git a/variant/testdata/spec/primitive_timestamp.metadata b/variant/testdata/spec/primitive_timestamp.metadata
+new file mode 100644
+index 0000000000000000000000000000000000000000..12db4781e63a8c821478a5af5c840908f228181d
+GIT binary patch
+literal 3
+KcmZQ%U;qFB1^@y8
+
+literal 0
+HcmV?d00001
+
+diff --git a/variant/testdata/spec/primitive_timestamp.value b/variant/testdata/spec/primitive_timestamp.value
+new file mode 100644
+index 0000000000000000000000000000000000000000..a489ecb4b0c62c0f0e49958562f5a141f839d293
+GIT binary patch
+literal 9
+QcmXqb5H$Vnb0ane02dGg_5c6?
+
+literal 0
+HcmV?d00001
+
+diff --git a/variant/testdata/spec/primitive_timestamp_nanos.metadata b/variant/testdata/spec/primitive_timestamp_nanos.metadata
+new file mode 100644
+index 0000000000000000000000000000000000000000..12db4781e63a8c821478a5af5c840908f228181d
+GIT binary patch
+literal 3
+KcmZQ%U;qFB1^@y8
+
+literal 0
+HcmV?d00001
+
+diff --git a/variant/testdata/spec/primitive_timestamp_nanos.value b/variant/testdata/spec/primitive_timestamp_nanos.value
+new file mode 100644
+index 0000000..2e7e246
+--- /dev/null
++++ b/variant/testdata/spec/primitive_timestamp_nanos.value
+@@ -0,0 +1 @@
++HA:l∑Ø
+\ No newline at end of file
+diff --git a/variant/testdata/spec/primitive_timestampntz.metadata b/variant/testdata/spec/primitive_timestampntz.metadata
+new file mode 100644
+index 0000000000000000000000000000000000000000..12db4781e63a8c821478a5af5c840908f228181d
+GIT binary patch
+literal 3
+KcmZQ%U;qFB1^@y8
+
+literal 0
+HcmV?d00001
+
+diff --git a/variant/testdata/spec/primitive_timestampntz.value b/variant/testdata/spec/primitive_timestampntz.value
+new file mode 100644
+index 0000000000000000000000000000000000000000..47125dd7e1c3eae02d02ff5a977809390ff30989
+GIT binary patch
+literal 9
+QcmXqcaLA+ii4hwE02Z7Bz5oCK
+
+literal 0
+HcmV?d00001
+
+diff --git a/variant/testdata/spec/primitive_timestampntz_nanos.metadata b/variant/testdata/spec/primitive_timestampntz_nanos.metadata
+new file mode 100644
+index 0000000000000000000000000000000000000000..12db4781e63a8c821478a5af5c840908f228181d
+GIT binary patch
+literal 3
+KcmZQ%U;qFB1^@y8
+
+literal 0
+HcmV?d00001
+
+diff --git a/variant/testdata/spec/primitive_timestampntz_nanos.value b/variant/testdata/spec/primitive_timestampntz_nanos.value
+new file mode 100644
+index 0000000..1910207
+--- /dev/null
++++ b/variant/testdata/spec/primitive_timestampntz_nanos.value
+@@ -0,0 +1 @@
++LA:l∑Ø
+\ No newline at end of file
+diff --git a/variant/testdata/spec/primitive_uuid.metadata b/variant/testdata/spec/primitive_uuid.metadata
+new file mode 100644
+index 0000000000000000000000000000000000000000..12db4781e63a8c821478a5af5c840908f228181d
+GIT binary patch
+literal 3
+KcmZQ%U;qFB1^@y8
+
+literal 0
+HcmV?d00001
+
+diff --git a/variant/testdata/spec/primitive_uuid.value b/variant/testdata/spec/primitive_uuid.value
+new file mode 100644
+index 0000000..314f3a6
+--- /dev/null
++++ b/variant/testdata/spec/primitive_uuid.value
+@@ -0,0 +1 @@
++PÚOõdÅ˙I—∑Nå	¶„V
+\ No newline at end of file
+diff --git a/variant/testdata/spec/short_string.metadata b/variant/testdata/spec/short_string.metadata
+new file mode 100644
+index 0000000000000000000000000000000000000000..12db4781e63a8c821478a5af5c840908f228181d
+GIT binary patch
+literal 3
+KcmZQ%U;qFB1^@y8
+
+literal 0
+HcmV?d00001
+
+diff --git a/variant/testdata/spec/short_string.value b/variant/testdata/spec/short_string.value
+new file mode 100644
+index 0000000..c403fe2
+--- /dev/null
++++ b/variant/testdata/spec/short_string.value
+@@ -0,0 +1 @@
++ïLess than 64 bytes (‚ù§Ô∏è with utf8)
+\ No newline at end of file

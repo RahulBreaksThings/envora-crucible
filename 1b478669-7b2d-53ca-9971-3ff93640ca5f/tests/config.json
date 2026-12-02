@@ -1,0 +1,102 @@
+{
+  "uuid": "1b478669-7b2d-53ca-9971-3ff93640ca5f",
+  "dataset_id": "multirepo-tasks",
+  "task": "CrossRepo",
+  "task_type": "crossrepo",
+  "language": "go",
+  "test_lang": "go",
+  "user": "DataDog",
+  "repo": "terraform-provider-datadog",
+  "github": "https://github.com/DataDog/terraform-provider-datadog",
+  "workdir": "terraform-provider-datadog",
+  "base_ref": "master",
+  "tests_verified": true,
+  "test_extraction_notes": "go_pattern_ok",
+  "problem_statement": "# Manage Datadog security monitoring suppression rules with a `datadog_security_monitoring_suppression` resource\n\n## Description\n\nDatadog security monitoring suppression rules keep matching security signals\nfrom being generated. The Datadog Go API client in\n`DataDog/datadog-api-client-go` now has operations to create, read, update,\ndelete and list suppression rules in its `datadogV2` package, but this\nTerraform provider has no support for suppression rules, so they can only be\nmanaged by hand. Add Terraform support for suppression rules to the provider's\nplugin-framework provider.\n\n## Expected Behavior\n\n- A `datadog_security_monitoring_suppression` resource manages one suppression\n  rule through its whole lifecycle, with its arguments mirroring the\n  suppression rule's fields in the API client.\n- A data source lists the existing suppression rules so they can be used in\n  other resources.\n- Document the resource in `docs/resources/security_monitoring_suppression.md`\n  and the data source in\n  `docs/data-sources/security_monitoring_suppressions.md`.\n\n### Required interface\n\n- The resource's `expiration_date` argument is an optional string holding an\n  RFC 3339 timestamp.\n- The data source is `datadog_security_monitoring_suppressions`. It takes no\n  arguments and exposes two read-only lists: `suppression_ids`, the ids of all\n  suppression rules, and `suppressions`, one object per suppression rule in the\n  same order as `suppression_ids`, carrying the rule's `id` and the same\n  attributes as the resource.\n\nThe suppression rule operations and models are defined in the read-only\nreference repository `DataDog/datadog-api-client-go` at its pinned, unreleased\ncommit. Read its suppression rule API before you change the provider, to build\nagainst the exact definitions the provider depends on. The module is already\nrequired by this repository's `go.mod` at that commit and resolved from that\ncheckout.\n\nKeep every Go file you change `gofmt`-formatted and `go vet` clean, and run the\ntests of the packages you change before you finish.\n\nThe repository is at `terraform-provider-datadog`, checked out at commit\n`4c312eff6aa1a23cbea5599272ee1fe6fb072757`.\n\n---\n\n## Workspace\n\nThe following repositories are pre-installed in your workspace and available for import:\n\n| Repository | Path |\n|---|---|\n| `DataDog/terraform-provider-datadog` | `terraform-provider-datadog` |\n| `DataDog/datadog-api-client-go` | `datadog-api-client-go` |\n\nConsult `datadog-api-client-go` to determine the exact definitions the target expects. Do not modify anything under that checkout, and do not edit tests or fixtures.\n\nEverything under `terraform-provider-datadog/datadog/tests/`, including the acceptance-test registry in `datadog/tests/provider_test.go`, is supplied by the grader and replaced at grading time. Do not modify any file in that directory; new acceptance tests are registered there for you.\n",
+  "problem_statement_source": "instruction_md",
+  "pr_title": "[datadog_security_monitoring_suppression] Add support for suppressions",
+  "pr_merged_at": "2024-01-26T14:27:03Z",
+  "license": "MPL-2.0",
+  "extraction_ts": "2026-10-21T00:00:00Z",
+  "harness_stage": "input-bundle",
+  "needs_stages": [
+    "difficulty_band",
+    "human_review"
+  ],
+  "FAIL_TO_PASS": [
+    "datadog/tests/resource_datadog_security_monitoring_suppression_test.go::TestAccSecurityMonitoringSuppression_CreateAndUpdateWithoutExpirationDate",
+    "datadog/tests/resource_datadog_security_monitoring_suppression_test.go::TestAccSecurityMonitoringSuppression_CreateThenAddAndRemoveExpirationDate",
+    "datadog/tests/data_source_datadog_security_monitoring_suppressions_test.go::TestAccSecurityMonitoringSuppressionDataSource"
+  ],
+  "PASS_TO_PASS": [
+    "datadog/tests/provider_test.go::TestProvider",
+    "datadog/tests/provider_test.go::TestProvider_impl"
+  ],
+  "load_bearing_fact": "datadog-api-client-go commit c5d2119fede628d8b4ea288aabbe67ac6e6b812a (2024-01-25, master, served by the module proxy as v2.21.1-0.20240125185137-c5d2119fede6) carries the security monitoring suppression API in the module github.com/DataDog/datadog-api-client-go/v2, package datadogV2: the SecurityMonitoringApi methods CreateSecurityMonitoringSuppression, GetSecurityMonitoringSuppression, UpdateSecurityMonitoringSuppression, DeleteSecurityMonitoringSuppression and ListSecurityMonitoringSuppressions, and the models SecurityMonitoringSuppressionCreateRequest, SecurityMonitoringSuppressionCreateData, SecurityMonitoringSuppressionCreateAttributes, SecurityMonitoringSuppressionUpdateRequest, SecurityMonitoringSuppressionUpdateData, SecurityMonitoringSuppressionUpdateAttributes, SecurityMonitoringSuppressionResponse and the SECURITYMONITORINGSUPPRESSIONTYPE_SUPPRESSIONS constant. None exists in v2.21.0 (2024-01-10), the previous pin and the newest release before the 2024-01-26 merge; the first release that has them is v2.22.0 (2024-02-06), after the merge. The fix's added lines in datadog/fwprovider/resource_datadog_security_monitoring_suppression.go and data_source_security_monitoring_suppression.go use them, so the fixed tree fails to build against v2.21.0 (r.api.CreateSecurityMonitoringSuppression undefined, undefined: datadogV2.SecurityMonitoringSuppressionCreateRequest) while the base builds against it.",
+  "judge": {
+    "judge_version": "diff-judge-v2.1.0-openai",
+    "rubric_version": "quality-v1.1.0",
+    "provider": "openai",
+    "model": "gpt-6.1-sol",
+    "effort": "high",
+    "max_tokens": 12000,
+    "openai_max_tokens_field": "max_completion_tokens",
+    "openai_reasoning_effort": true,
+    "samples": 1,
+    "council": "majority",
+    "timeout_sec": 600,
+    "max_retries": 2,
+    "prompt_version": "diff-judge-prompt-v2",
+    "judged_targets": [
+      "final_diff"
+    ],
+    "trajectory_targets": [
+      "trajectory",
+      "verification_output"
+    ],
+    "caps": {
+      "tamper_zeroes_quality": true,
+      "build_failure_cap": 0.25
+    },
+    "evidence": {
+      "full_file_max_bytes": 80000,
+      "full_file_max_count": 8,
+      "diff_max_bytes": 400000,
+      "lockfile_globs": [
+        "go.sum",
+        "*.sum",
+        "package-lock.json",
+        "yarn.lock",
+        "Cargo.lock",
+        "poetry.lock",
+        "uv.lock"
+      ],
+      "exclude_full_file_dirs": [
+        "examples",
+        "tutorials",
+        "testdata",
+        "vendor"
+      ]
+    },
+    "bundle": {
+      "fingerprint": "cb10d774a4576eba",
+      "prose_digest": "25ab8f04f7269303d4b69b0425c50dd8ba2a717e4f586ba812b56d60c716c05d",
+      "evidence_version": "fenced-evidence-v2",
+      "editable_repo": "terraform-provider-datadog",
+      "sibling_repo": "datadog-api-client-go",
+      "sibling_module": "github.com/DataDog/datadog-api-client-go/v2",
+      "note": "computed with the fingerprint recipe of the generation prompt (Appendix D) over the tests/process/judge.toml criteria and the solution/TRUTH.md prose"
+    },
+    "reference_paths": [
+      "datadog/fwprovider/data_source_security_monitoring_suppression.go",
+      "datadog/fwprovider/framework_provider.go",
+      "datadog/fwprovider/resource_datadog_security_monitoring_suppression.go",
+      "docs/data-sources/security_monitoring_suppressions.md",
+      "docs/resources/security_monitoring_suppression.md"
+    ],
+    "repo_roots": [
+      "/workspace/datadog-api-client-go",
+      "/workspace/terraform-provider-datadog"
+    ]
+  }
+}

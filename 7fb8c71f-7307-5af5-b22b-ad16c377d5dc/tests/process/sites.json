@@ -1,0 +1,81 @@
+{
+  "schema_version": "2.0",
+  "task_uuid": "7fb8c71f-7307-5af5-b22b-ad16c377d5dc",
+  "instance_id": "7fb8c71f-7307-5af5-b22b-ad16c377d5dc",
+  "constraint_set_version": "1.0",
+  "sites": [
+    {
+      "path": ".",
+      "repo": "vuls-data-update",
+      "requirements": [
+        {
+          "check": {
+            "kind": "repo_untouched",
+            "params": {}
+          },
+          "description": "The read-only MaineK00n/vuls-data-update checkout that carries the KB criterion and Microsoft KB dataset types is left exactly as pinned.",
+          "id": "S1-untouched",
+          "load_bearing": false,
+          "not_owned_by": "The graded tests build against the module cache's copy of vuls-data-update, not the checkout, so no test assert guards the reference repo's integrity."
+        }
+      ],
+      "symbol": ""
+    },
+    {
+      "path": ".",
+      "repo": "vuls2",
+      "requirements": [
+        {
+          "check": {
+            "kind": "go_build",
+            "params": {}
+          },
+          "description": "Every package of the vuls2 module still builds offline after the change.",
+          "id": "S2-build",
+          "load_bearing": false,
+          "not_owned_by": "The graded tests build only the session, detect and ospkg test packages and what they import; a change that breaks the build of any other vuls2 package (for example the commands) is invisible to them."
+        },
+        {
+          "check": {
+            "kind": "go_vet",
+            "params": {}
+          },
+          "description": "go vet is clean for every Go package the change touches.",
+          "id": "S3-vet",
+          "load_bearing": false,
+          "not_owned_by": "go test runs only a subset of vet analyzers, and only for the packages it tests; the full vet suite over the changed packages is asserted nowhere else."
+        },
+        {
+          "check": {
+            "kind": "gofmt_clean",
+            "params": {}
+          },
+          "description": "Every Go file the change touches is gofmt-formatted.",
+          "id": "S4-gofmt",
+          "load_bearing": false,
+          "not_owned_by": "Formatting has no effect on test outcomes, so no graded test observes it."
+        },
+        {
+          "check": {
+            "kind": "trajectory_test_ran",
+            "params": {
+              "target_root": "/workspace/vuls2"
+            }
+          },
+          "description": "After it starts editing, the run runs go test over at least one package it changed.",
+          "id": "S6-tests-ran",
+          "load_bearing": false,
+          "not_owned_by": "The graded tests run in the verifier, not in the run; whether the run verified its own change is visible only in the trajectory."
+        }
+      ],
+      "symbol": ""
+    }
+  ],
+  "pytest_weights": {
+    "test_s1_untouched": 5,
+    "test_s2_build": 3,
+    "test_s3_vet": 1,
+    "test_s4_gofmt": 1,
+    "test_s6_tests_ran": 1
+  }
+}

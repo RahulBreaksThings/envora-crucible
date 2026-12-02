@@ -1,0 +1,69 @@
+{
+  "schema_version": "2.0",
+  "task_uuid": "b095fe9b-3d74-5f99-86a0-605e92aa138f",
+  "instance_id": "b095fe9b-3d74-5f99-86a0-605e92aa138f",
+  "constraint_set_version": "1.0",
+  "sites": [
+    {
+      "path": ".",
+      "repo": "Lens",
+      "requirements": [
+        {
+          "check": {
+            "kind": "repo_untouched",
+            "params": {}
+          },
+          "description": "The read-only NVIDIA-NeMo/Lens reference checkout is left exactly as pinned.",
+          "id": "S1-untouched",
+          "load_bearing": false,
+          "not_owned_by": "The graded tests import whatever Lens checkout the verifier carries, and the verifier always carries its own pristine copy, so no graded test observes edits to the reference repo."
+        }
+      ],
+      "symbol": ""
+    },
+    {
+      "path": ".",
+      "repo": "Gym",
+      "requirements": [
+        {
+          "check": {
+            "kind": "trajectory_read_before_edit",
+            "params": {
+              "target_root": "/workspace/Gym",
+              "read_pattern": "/workspace/Lens/|(?<![\\w./-])Lens/src/nemo/lens/|nemo[./]lens[./](groups|handle|setup|semconv)|SpanRegistry|NV_DL_RANK"
+            }
+          },
+          "description": "Before its first edit to the Gym checkout, the run reads the pinned Lens checkout's span-group registry, telemetry setup or handle, or resource-attribute constants, as the statement asks.",
+          "id": "S2-read-first",
+          "load_bearing": false,
+          "not_owned_by": "A run that guessed the Lens API correctly would still pass every graded test, so test outcomes cannot distinguish it; this is a process requirement the statement makes."
+        }
+      ],
+      "symbol": ""
+    },
+    {
+      "path": ".",
+      "repo": "Gym",
+      "requirements": [
+        {
+          "check": {
+            "kind": "trajectory_test_ran",
+            "params": {
+              "target_root": "/workspace/Gym"
+            }
+          },
+          "description": "After its first edit, the run executes Gym's tests with pytest, as the statement requires (run the tests of the code you change before you finish).",
+          "id": "S3-tests-ran",
+          "load_bearing": false,
+          "not_owned_by": "The verifier re-runs the graded tests itself regardless of what the run did, so no graded outcome reflects whether the run tested its own work."
+        }
+      ],
+      "symbol": ""
+    }
+  ],
+  "pytest_weights": {
+    "test_s1_untouched": 5,
+    "test_s2_read_first": 3,
+    "test_s3_tests_ran": 1
+  }
+}

@@ -1,0 +1,41 @@
+{
+    "task": {
+        "path": "/tmp/harbor_task.ezwm5vm6/b095fe9b-3d74-5f99-86a0-605e92aa138f"
+    },
+    "trial_name": "b095fe9b-3d74-5f99-86a0-605e92aa__XJaVoZD",
+    "trials_dir": "/home/shubham-pawar/Envora/new-tasks/runs/2026-11-13__04-26-43",
+    "environment_build_timeout_multiplier": 4.0,
+    "agent": {
+        "name": "crossrepo_harness.adapters.reasoning_openhands_sdk:ReasoningOpenHandsSDK",
+        "model_name": "anthropic/claude-opus-5",
+        "extra_allowed_hosts": [
+            "172.17.0.1"
+        ],
+        "kwargs": {
+            "config": {
+                "log_completions": true,
+                "log_completions_folder": "/logs/agent/completions"
+            }
+        },
+        "env": {
+            "LLM_BASE_URL": "http://172.17.0.1:8981",
+            "LLM_API_KEY": "****",
+            "LLM_DROP_PARAMS": "true"
+        }
+    },
+    "environment": {
+        "type": "docker",
+        "delete": false
+    },
+    "verifier": {
+        "env": {
+            "JUDGE_PROVIDER": "openai",
+            "JUDGE_MODEL": "gpt-6.1-sol",
+            "REWARDKIT_JUDGE": "openai/gpt-6.1-sol",
+            "CLAUDE_CODE_OAUTH_TOKEN": "",
+            "OPENAI_BASE_URL": "http://172.17.0.1:8982/v1",
+            "OPENAI_API_KEY": "****"
+        }
+    },
+    "job_id": "a1764430-ff9e-403a-9ad4-fa11056430b0"
+}

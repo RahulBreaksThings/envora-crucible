@@ -1,0 +1,321 @@
+schema_version = "1.4"
+
+[task]
+name = "ethara/envora-vuls2-microsoft-kb"
+project_id = "Envora-001"
+version = "1.0.0"
+
+[metadata]
+uuid = "7fb8c71f-7307-5af5-b22b-ad16c377d5dc"
+difficulty = "easy"
+authors = [
+    { name = "shivani.sehgal@ethara.ai" },
+    { name = "rahul.yadav@ethara.ai" },
+]
+tags = [
+  "crossrepo",
+  "go",
+  "source-level",
+  "vuls2",
+  "vuls-data-update",
+  "read-across-edit-one",
+]
+supported_platforms = [
+  "linux/amd64",
+  "linux/arm64",
+]
+
+[metadata.provenance]
+target_repo = "MaineK00n/vuls2"
+external_repo = "MaineK00n/vuls-data-update"
+base_commit = "aa9e76f6361160277e57cbadb0aaea1cffdcb657"
+pr_url = "https://github.com/MaineK00n/vuls2/pull/343"
+
+[[repos]]
+name = "vuls-data-update"
+url = "https://github.com/MaineK00n/vuls-data-update.git"
+commit = "36c62680c94a5bd8f70146f58b6bf4649b063ce1"
+path = "/workspace/vuls-data-update"
+editable_install = false
+install_order = 0
+sanitize_history = true
+
+[[repos]]
+name = "vuls2"
+url = "https://github.com/MaineK00n/vuls2.git"
+commit = "aa9e76f6361160277e57cbadb0aaea1cffdcb657"
+path = "/workspace/vuls2"
+editable_install = true
+install_order = 1
+sanitize_history = true
+
+[environment]
+docker_image = "426628337772.dkr.ecr.ap-south-1.amazonaws.com/envora:7fb8c71f-env-sdk-3146-8113a28d@sha256:8113a28da03415be2334ca924e0c5f5272f03da03c4f9f419a0b15021a13fe18"
+resolved_image_digest = "sha256:8113a28da03415be2334ca924e0c5f5272f03da03c4f9f419a0b15021a13fe18"
+cpus = 4
+memory_mb = 8192
+storage_mb = 20480
+environment_form = "environment/Dockerfile"
+network_mode = "public"
+build_timeout_sec = 3600.0
+
+[agent]
+timeout_sec = 10800.0
+turn_budget = 600
+max_turns = 600
+network_mode = "allowlist"
+allowed_hosts = [ "192.168.64.1",]
+
+[verifier]
+timeout_sec = 2700.0
+environment_mode = "separate"
+network_mode = "allowlist"
+allowed_hosts = [ "api.anthropic.com", "api.openai.com",]
+
+[[verifier.collect]]
+command = "tar -C / -czf /tmp/agent_workspace.tgz workspace"
+service = "main"
+timeout_sec = 600.0
+
+[[artifacts]]
+source = "/tmp/agent_workspace.tgz"
+destination = "agent_workspace.tgz"
+
+[[artifacts]]
+source = "/logs/agent/trajectory.json"
+destination = "trajectory.json"
+
+[verifier.environment]
+docker_image = "426628337772.dkr.ecr.ap-south-1.amazonaws.com/envora:7fb8c71f-verifier-alpha@sha256:1250190b46e25677d6d7dd18633bae8bedd05431e2c24ffca735089f6e9112bd"
+resolved_image_digest = "sha256:1250190b46e25677d6d7dd18633bae8bedd05431e2c24ffca735089f6e9112bd"
+network_mode = "allowlist"
+allowed_hosts = [ "api.anthropic.com", "api.openai.com",]
+build_timeout_sec = 3600.0
+os = "linux"
+cpus = 4
+memory_mb = 8192
+storage_mb = 20480
+
+[verifier.env]
+ANTHROPIC_API_KEY = "${ANTHROPIC_API_KEY:-}"
+ANTHROPIC_BASE_URL = "${ANTHROPIC_BASE_URL:-}"
+OPENAI_API_KEY = "${OPENAI_API_KEY:-}"
+OPENAI_BASE_URL = "${OPENAI_BASE_URL:-}"
+REWARDKIT_JUDGE = "${REWARDKIT_JUDGE:-}"
+REWARDKIT_REASONING_EFFORT = "${REWARDKIT_REASONING_EFFORT:-}"
+CLAUDE_CODE_OAUTH_TOKEN = "${CLAUDE_CODE_OAUTH_TOKEN:-}"
+
+[verifier.site_runtime]
+version = "3.1.0"
+capabilities = []
+
+[verifier.f2p_p2p]
+per_repo = true
+
+[[verifier.f2p_p2p.repo_tests]]
+repo = "vuls2"
+test_patch = "tests/outcome/test.patch"
+f2p_tests = [
+  "pkg/db/session/internal/util/util_test.go::TestWalkCriteria/kb",
+  "pkg/detect/ospkg/ospkg_test.go::TestDetect/Microsoft_scan_result_is_detected_by_KB",
+  "pkg/detect/ospkg/ospkg_test.go::TestDetect/empty_Microsoft_scan_result_returns_empty",
+  "pkg/detect/ospkg/microsoft_test.go::TestDetectMicrosoft/Windows_version_patched,_no_detection",
+  "pkg/detect/ospkg/microsoft_test.go::TestDetectMicrosoft/all_KBs_applied,_no_detection",
+  "pkg/detect/ospkg/microsoft_test.go::TestDetectMicrosoft/detect_CVE-2021-1640_by_unapplied_KB",
+  "pkg/detect/ospkg/microsoft_test.go::TestDetectMicrosoft/detect_CVE-2022-0096_by_Edge_version_with_package_normalization",
+  "pkg/detect/ospkg/microsoft_test.go::TestDetectMicrosoft/detect_CVE-2022-21907_by_Release_and_Kernel.Version",
+  "pkg/detect/ospkg/microsoft_test.go::TestDetectMicrosoft/no_input_returns_nil",
+  "pkg/detect/ospkg/microsoft_test.go::TestDetectMicrosoft/supersession_auto-discovery_from_applied_KB",
+  "pkg/detect/util/detect_test.go::Test_replaceIndexes/kb_criterions_preserved",
+]
+p2p_tests = [
+  "pkg/cmd/db/search/content_slice_test.go::TestCS",
+  "pkg/cmd/db/search/content_slice_test.go::TestCSAsSliceValue",
+  "pkg/cmd/db/search/content_slice_test.go::TestCSCalledTwice",
+  "pkg/cmd/db/search/content_slice_test.go::TestCSDefault",
+  "pkg/cmd/db/search/content_slice_test.go::TestCSWithComma",
+  "pkg/cmd/db/search/content_slice_test.go::TestCSWithDefault",
+  "pkg/db/session/internal/boltdb/boltdb_test.go::TestConnection_Close/happy",
+  "pkg/db/session/internal/boltdb/boltdb_test.go::TestConnection_DeleteAll/happy",
+  "pkg/db/session/internal/boltdb/boltdb_test.go::TestConnection_GetAdvisory/happy",
+  "pkg/db/session/internal/boltdb/boltdb_test.go::TestConnection_GetAdvisory/not_found",
+  "pkg/db/session/internal/boltdb/boltdb_test.go::TestConnection_GetDataSource/happy",
+  "pkg/db/session/internal/boltdb/boltdb_test.go::TestConnection_GetDataSource/not_found",
+  "pkg/db/session/internal/boltdb/boltdb_test.go::TestConnection_GetDataSources/happy",
+  "pkg/db/session/internal/boltdb/boltdb_test.go::TestConnection_GetDetection/ecosystem_not_found",
+  "pkg/db/session/internal/boltdb/boltdb_test.go::TestConnection_GetDetection/happy",
+  "pkg/db/session/internal/boltdb/boltdb_test.go::TestConnection_GetDetection/rootID_not_found",
+  "pkg/db/session/internal/boltdb/boltdb_test.go::TestConnection_GetEcosystems/happy",
+  "pkg/db/session/internal/boltdb/boltdb_test.go::TestConnection_GetIndex/ecosystem_not_found",
+  "pkg/db/session/internal/boltdb/boltdb_test.go::TestConnection_GetIndex/happy",
+  "pkg/db/session/internal/boltdb/boltdb_test.go::TestConnection_GetIndex/query_not_found",
+  "pkg/db/session/internal/boltdb/boltdb_test.go::TestConnection_GetMetadata/happy",
+  "pkg/db/session/internal/boltdb/boltdb_test.go::TestConnection_GetRoot/happy",
+  "pkg/db/session/internal/boltdb/boltdb_test.go::TestConnection_GetRoot/not_found",
+  "pkg/db/session/internal/boltdb/boltdb_test.go::TestConnection_GetVulnerability/happy",
+  "pkg/db/session/internal/boltdb/boltdb_test.go::TestConnection_GetVulnerability/not_found",
+  "pkg/db/session/internal/boltdb/boltdb_test.go::TestConnection_Initialize/happy",
+  "pkg/db/session/internal/boltdb/boltdb_test.go::TestConnection_Open/happy",
+  "pkg/db/session/internal/boltdb/boltdb_test.go::TestConnection_Put/happy",
+  "pkg/db/session/internal/boltdb/boltdb_test.go::TestConnection_PutMetadata/happy",
+  "pkg/db/session/internal/cache/cache_test.go::TestCache_Close/happy",
+  "pkg/db/session/internal/cache/cache_test.go::TestCache_LoadAdvisory/existing_key",
+  "pkg/db/session/internal/cache/cache_test.go::TestCache_LoadAdvisory/non-existing_key",
+  "pkg/db/session/internal/cache/cache_test.go::TestCache_LoadVulnerability/existing_key",
+  "pkg/db/session/internal/cache/cache_test.go::TestCache_LoadVulnerability/non-existing_key",
+  "pkg/db/session/internal/cache/cache_test.go::TestCache_StoreAdvisory/happy",
+  "pkg/db/session/internal/cache/cache_test.go::TestCache_StoreVulnerability/happy",
+  "pkg/db/session/internal/cache/cache_test.go::TestNew/happy",
+  "pkg/db/session/internal/rdb/rdb_test.go::TestConnection_Close",
+  "pkg/db/session/internal/rdb/rdb_test.go::TestConnection_DeleteAll",
+  "pkg/db/session/internal/rdb/rdb_test.go::TestConnection_GetAdvisory",
+  "pkg/db/session/internal/rdb/rdb_test.go::TestConnection_GetDataSource",
+  "pkg/db/session/internal/rdb/rdb_test.go::TestConnection_GetDataSources",
+  "pkg/db/session/internal/rdb/rdb_test.go::TestConnection_GetDetection",
+  "pkg/db/session/internal/rdb/rdb_test.go::TestConnection_GetEcosystems",
+  "pkg/db/session/internal/rdb/rdb_test.go::TestConnection_GetIndex",
+  "pkg/db/session/internal/rdb/rdb_test.go::TestConnection_GetMetadata",
+  "pkg/db/session/internal/rdb/rdb_test.go::TestConnection_GetRoot",
+  "pkg/db/session/internal/rdb/rdb_test.go::TestConnection_GetVulnerability",
+  "pkg/db/session/internal/rdb/rdb_test.go::TestConnection_Initialize",
+  "pkg/db/session/internal/rdb/rdb_test.go::TestConnection_Open",
+  "pkg/db/session/internal/rdb/rdb_test.go::TestConnection_Put",
+  "pkg/db/session/internal/rdb/rdb_test.go::TestConnection_PutMetadata",
+  "pkg/db/session/internal/redis/redis_test.go::TestConnection_Close",
+  "pkg/db/session/internal/redis/redis_test.go::TestConnection_DeleteAll",
+  "pkg/db/session/internal/redis/redis_test.go::TestConnection_GetAdvisory",
+  "pkg/db/session/internal/redis/redis_test.go::TestConnection_GetDataSource",
+  "pkg/db/session/internal/redis/redis_test.go::TestConnection_GetDataSources",
+  "pkg/db/session/internal/redis/redis_test.go::TestConnection_GetDetection",
+  "pkg/db/session/internal/redis/redis_test.go::TestConnection_GetEcosystems",
+  "pkg/db/session/internal/redis/redis_test.go::TestConnection_GetIndex",
+  "pkg/db/session/internal/redis/redis_test.go::TestConnection_GetMetadata",
+  "pkg/db/session/internal/redis/redis_test.go::TestConnection_GetRoot",
+  "pkg/db/session/internal/redis/redis_test.go::TestConnection_GetVulnerability",
+  "pkg/db/session/internal/redis/redis_test.go::TestConnection_Initialize",
+  "pkg/db/session/internal/redis/redis_test.go::TestConnection_Open",
+  "pkg/db/session/internal/redis/redis_test.go::TestConnection_Put",
+  "pkg/db/session/internal/redis/redis_test.go::TestConnection_PutMetadata",
+  "pkg/db/session/internal/util/util_test.go::TestMarshal/happy",
+  "pkg/db/session/internal/util/util_test.go::TestUnmarshal/happy",
+  "pkg/db/session/internal/util/util_test.go::TestWalkCriteria/happy",
+  "pkg/db/session/internal/util/util_test.go::TestWalkCriteria/none-exist",
+  "pkg/db/session/types/types_test.go::TestFilter_ApplyShallowly/advisories_and_vulnerabilities_only",
+  "pkg/db/session/types/types_test.go::TestFilter_ApplyShallowly/detections_only",
+  "pkg/db/session/types/types_test.go::TestFilter_ApplyShallowly/no_advisories",
+  "pkg/db/session/types/types_test.go::TestFilter_ApplyShallowly/no_datasources",
+  "pkg/db/session/types/types_test.go::TestFilter_ApplyShallowly/no_detections",
+  "pkg/db/session/types/types_test.go::TestFilter_ApplyShallowly/no_filter",
+  "pkg/db/session/types/types_test.go::TestFilter_ApplyShallowly/no_vulnerabilities",
+  "pkg/db/session/types/types_test.go::TestFilter_ApplyToAdvisories/filter_by_datasource",
+  "pkg/db/session/types/types_test.go::TestFilter_ApplyToAdvisories/filter_by_datasource_and_root_ID",
+  "pkg/db/session/types/types_test.go::TestFilter_ApplyToAdvisories/filter_by_ecosystem",
+  "pkg/db/session/types/types_test.go::TestFilter_ApplyToAdvisories/filter_by_ecosystem_and_root_ID",
+  "pkg/db/session/types/types_test.go::TestFilter_ApplyToAdvisories/filter_by_ecosystem_and_root_ID_results_in_no_data",
+  "pkg/db/session/types/types_test.go::TestFilter_ApplyToAdvisories/filter_by_root_ID",
+  "pkg/db/session/types/types_test.go::TestFilter_ApplyToAdvisories/filter_by_two_datasources",
+  "pkg/db/session/types/types_test.go::TestFilter_ApplyToAdvisories/filter_by_two_ecosystem",
+  "pkg/db/session/types/types_test.go::TestFilter_ApplyToAdvisories/filter_by_two_ecosystems_and_two_root_IDs",
+  "pkg/db/session/types/types_test.go::TestFilter_ApplyToAdvisories/filter_by_two_root_IDs",
+  "pkg/db/session/types/types_test.go::TestFilter_ApplyToAdvisories/no_filter",
+  "pkg/db/session/types/types_test.go::TestFilter_ApplyToDetections/filter_by_datasource",
+  "pkg/db/session/types/types_test.go::TestFilter_ApplyToDetections/filter_by_two_datasources",
+  "pkg/db/session/types/types_test.go::TestFilter_ApplyToDetections/no_filter",
+  "pkg/db/session/types/types_test.go::TestFilter_ApplyToVulnerabilities/filter_by_datasource",
+  "pkg/db/session/types/types_test.go::TestFilter_ApplyToVulnerabilities/filter_by_datasource_and_root_ID",
+  "pkg/db/session/types/types_test.go::TestFilter_ApplyToVulnerabilities/filter_by_ecosystem",
+  "pkg/db/session/types/types_test.go::TestFilter_ApplyToVulnerabilities/filter_by_ecosystem_and_root_ID",
+  "pkg/db/session/types/types_test.go::TestFilter_ApplyToVulnerabilities/filter_by_ecosystem_and_root_ID_results_in_no_data",
+  "pkg/db/session/types/types_test.go::TestFilter_ApplyToVulnerabilities/filter_by_root_ID",
+  "pkg/db/session/types/types_test.go::TestFilter_ApplyToVulnerabilities/filter_by_two_datasources",
+  "pkg/db/session/types/types_test.go::TestFilter_ApplyToVulnerabilities/filter_by_two_ecosystem",
+  "pkg/db/session/types/types_test.go::TestFilter_ApplyToVulnerabilities/filter_by_two_ecosystems_and_two_root_IDs",
+  "pkg/db/session/types/types_test.go::TestFilter_ApplyToVulnerabilities/filter_by_two_root_IDs",
+  "pkg/db/session/types/types_test.go::TestFilter_ApplyToVulnerabilities/no_filter",
+  "pkg/db/session/types/types_test.go::TestFilter_ExcludesDataSource/no_filter",
+  "pkg/db/session/types/types_test.go::TestFilter_ExcludesDataSource/one_datasource,_matches",
+  "pkg/db/session/types/types_test.go::TestFilter_ExcludesDataSource/one_datasource,_not_matches",
+  "pkg/db/session/types/types_test.go::TestFilter_ExcludesDataSource/two_datasources,_matches",
+  "pkg/db/session/types/types_test.go::TestFilter_ExcludesDataSource/two_datasources,_not_matches",
+  "pkg/db/session/types/types_test.go::TestFilter_ExcludesEcosystem/no_filter",
+  "pkg/db/session/types/types_test.go::TestFilter_ExcludesEcosystem/one_ecosystem,_matches",
+  "pkg/db/session/types/types_test.go::TestFilter_ExcludesEcosystem/one_ecosystem,_not_matches",
+  "pkg/db/session/types/types_test.go::TestFilter_ExcludesEcosystem/two_ecosystems,_matches",
+  "pkg/db/session/types/types_test.go::TestFilter_ExcludesEcosystem/two_ecosystems,_not_matches",
+  "pkg/db/session/types/types_test.go::TestFilter_ExcludesRootID/no_filter",
+  "pkg/db/session/types/types_test.go::TestFilter_ExcludesRootID/one_root_id,_matches",
+  "pkg/db/session/types/types_test.go::TestFilter_ExcludesRootID/one_root_id,_not_matches",
+  "pkg/db/session/types/types_test.go::TestFilter_ExcludesRootID/two_root_ids,_matches",
+  "pkg/db/session/types/types_test.go::TestFilter_ExcludesRootID/two_root_ids,_not_matches",
+  "pkg/db/session/types/types_test.go::TestNewFilterContentType/advisories",
+  "pkg/db/session/types/types_test.go::TestNewFilterContentType/datasources",
+  "pkg/db/session/types/types_test.go::TestNewFilterContentType/detections",
+  "pkg/db/session/types/types_test.go::TestNewFilterContentType/invalid_content_type",
+  "pkg/db/session/types/types_test.go::TestNewFilterContentType/vulnerabilities",
+  "pkg/db/session/session_test.go::TestConfig_New/happy",
+  "pkg/db/session/session_test.go::TestSchemaVersion/boltdb",
+  "pkg/db/session/session_test.go::TestSchemaVersion/mysql",
+  "pkg/db/session/session_test.go::TestSchemaVersion/postgres",
+  "pkg/db/session/session_test.go::TestSchemaVersion/redis",
+  "pkg/db/session/session_test.go::TestSchemaVersion/sqlite3",
+  "pkg/db/session/session_test.go::TestSchemaVersion/unknown",
+  "pkg/db/session/session_test.go::TestSession_Cache/happy",
+  "pkg/db/session/session_test.go::TestSession_Cache/nil",
+  "pkg/db/session/session_test.go::TestSession_DB/happy",
+  "pkg/db/session/session_test.go::TestSession_DB/nil",
+  "pkg/db/session/session_test.go::TestSession_GetAdvisory/boltdb",
+  "pkg/db/session/session_test.go::TestSession_GetAdvisory/boltdb,_cache_hit",
+  "pkg/db/session/session_test.go::TestSession_GetAdvisory/boltdb,_cache_miss",
+  "pkg/db/session/session_test.go::TestSession_GetVulnerability/boltdb",
+  "pkg/db/session/session_test.go::TestSession_GetVulnerability/boltdb#01",
+  "pkg/db/session/session_test.go::TestSession_GetVulnerability/boltdb,_cache_hit",
+  "pkg/db/session/session_test.go::TestSession_GetVulnerabilityDataByAdvisoryID/datasource_filter",
+  "pkg/db/session/session_test.go::TestSession_GetVulnerabilityDataByAdvisoryID/ecosystem_filter",
+  "pkg/db/session/session_test.go::TestSession_GetVulnerabilityDataByAdvisoryID/happy",
+  "pkg/db/session/session_test.go::TestSession_GetVulnerabilityDataByAdvisoryID/no_advisories",
+  "pkg/db/session/session_test.go::TestSession_GetVulnerabilityDataByAdvisoryID/no_datasources",
+  "pkg/db/session/session_test.go::TestSession_GetVulnerabilityDataByAdvisoryID/no_detections",
+  "pkg/db/session/session_test.go::TestSession_GetVulnerabilityDataByAdvisoryID/no_vulnerabilities",
+  "pkg/db/session/session_test.go::TestSession_GetVulnerabilityDataByAdvisoryID/non-existent_id",
+  "pkg/db/session/session_test.go::TestSession_GetVulnerabilityDataByAdvisoryID/only_detections",
+  "pkg/db/session/session_test.go::TestSession_GetVulnerabilityDataByAdvisoryID/root_id_filter",
+  "pkg/db/session/session_test.go::TestSession_GetVulnerabilityDataByPackage/datasource_filter",
+  "pkg/db/session/session_test.go::TestSession_GetVulnerabilityDataByPackage/ecosystem_filter",
+  "pkg/db/session/session_test.go::TestSession_GetVulnerabilityDataByPackage/happy",
+  "pkg/db/session/session_test.go::TestSession_GetVulnerabilityDataByPackage/no_advisories",
+  "pkg/db/session/session_test.go::TestSession_GetVulnerabilityDataByPackage/no_datasources",
+  "pkg/db/session/session_test.go::TestSession_GetVulnerabilityDataByPackage/no_detections",
+  "pkg/db/session/session_test.go::TestSession_GetVulnerabilityDataByPackage/no_vulnerabilities",
+  "pkg/db/session/session_test.go::TestSession_GetVulnerabilityDataByPackage/non-existent_ecosystem",
+  "pkg/db/session/session_test.go::TestSession_GetVulnerabilityDataByPackage/non-existent_package",
+  "pkg/db/session/session_test.go::TestSession_GetVulnerabilityDataByPackage/only_detections",
+  "pkg/db/session/session_test.go::TestSession_GetVulnerabilityDataByPackage/root_id_filter",
+  "pkg/db/session/session_test.go::TestSession_GetVulnerabilityDataByRootID/datasource_filter",
+  "pkg/db/session/session_test.go::TestSession_GetVulnerabilityDataByRootID/ecosystem_filter",
+  "pkg/db/session/session_test.go::TestSession_GetVulnerabilityDataByRootID/happy",
+  "pkg/db/session/session_test.go::TestSession_GetVulnerabilityDataByRootID/no_advisories",
+  "pkg/db/session/session_test.go::TestSession_GetVulnerabilityDataByRootID/no_datasources",
+  "pkg/db/session/session_test.go::TestSession_GetVulnerabilityDataByRootID/no_detections",
+  "pkg/db/session/session_test.go::TestSession_GetVulnerabilityDataByRootID/no_vulnerabilities",
+  "pkg/db/session/session_test.go::TestSession_GetVulnerabilityDataByRootID/non-existent_id",
+  "pkg/db/session/session_test.go::TestSession_GetVulnerabilityDataByRootID/only_detections",
+  "pkg/db/session/session_test.go::TestSession_GetVulnerabilityDataByRootID/root_id_filter",
+  "pkg/db/session/session_test.go::TestSession_GetVulnerabilityDataByVulnerabilityID/datasource_filter",
+  "pkg/db/session/session_test.go::TestSession_GetVulnerabilityDataByVulnerabilityID/ecosystem_filter",
+  "pkg/db/session/session_test.go::TestSession_GetVulnerabilityDataByVulnerabilityID/happy",
+  "pkg/db/session/session_test.go::TestSession_GetVulnerabilityDataByVulnerabilityID/no_advisories",
+  "pkg/db/session/session_test.go::TestSession_GetVulnerabilityDataByVulnerabilityID/no_datasources",
+  "pkg/db/session/session_test.go::TestSession_GetVulnerabilityDataByVulnerabilityID/no_detections",
+  "pkg/db/session/session_test.go::TestSession_GetVulnerabilityDataByVulnerabilityID/no_vulnerabilities",
+  "pkg/db/session/session_test.go::TestSession_GetVulnerabilityDataByVulnerabilityID/non-existent_id",
+  "pkg/db/session/session_test.go::TestSession_GetVulnerabilityDataByVulnerabilityID/only_detections",
+  "pkg/db/session/session_test.go::TestSession_GetVulnerabilityDataByVulnerabilityID/root_id_filter",
+  "pkg/detect/util/detect_test.go::TestDetect/detection_not_found_(maybe_DB_broken_or_createRequestFn_bug)",
+  "pkg/detect/util/detect_test.go::TestDetect/ecosystem_not_found",
+  "pkg/detect/util/detect_test.go::TestDetect/happy",
+  "pkg/detect/util/detect_test.go::TestDetect/index_not_found",
+  "pkg/detect/util/detect_test.go::Test_replaceIndexes/none-exist",
+  "pkg/detect/util/detect_test.go::Test_replaceIndexes/repositories_preserved",
+  "pkg/detect/util/detect_test.go::Test_replaceIndexes/version_criteria",
+  "pkg/detect/util/detect_test.go::Test_replaceIndexes/version_criterions",
+]

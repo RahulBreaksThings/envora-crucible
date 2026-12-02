@@ -1,0 +1,701 @@
+diff --git a/agent/a2aagent/v1/a2a_agent_test.go b/agent/a2aagent/v1/a2a_agent_test.go
+index ce12bbac..e676b9fb 100644
+--- a/agent/a2aagent/v1/a2a_agent_test.go
++++ b/agent/a2aagent/v1/a2a_agent_test.go
+@@ -720,3 +720,70 @@ func TestNewUsesSuppliedAgentCardIdentityAndPrimaryURL(t *testing.T) {
+ 		t.Fatalf("caller-owned card URL was mutated to %q", card.URL)
+ 	}
+ }
++
++func TestNewDoesNotMutateSuppliedAgentCardInterfaceBackingArray(t *testing.T) {
++	backing := []protocolserver.AgentInterface{{
++		URL:             "https://sentinel.example.com",
++		ProtocolBinding: "sentinel",
++	}}
++	card := &protocolserver.AgentCard{
++		Name:                "remote",
++		URL:                 "https://legacy.example.com",
++		SupportedInterfaces: backing[:0],
++	}
++	remote, err := New(WithAgentCard(card))
++	if err != nil {
++		t.Fatalf("New failed: %v", err)
++	}
++	if got := backing[0].URL; got != "https://sentinel.example.com" {
++		t.Fatalf("caller-owned backing URL = %q, want sentinel unchanged", got)
++	}
++	if len(card.SupportedInterfaces) != 0 {
++		t.Fatalf("caller-owned interfaces length = %d, want 0", len(card.SupportedInterfaces))
++	}
++	if got := remote.agentCard.PrimaryURL(); got != "https://legacy.example.com" {
++		t.Fatalf("normalized primary URL = %q, want legacy URL", got)
++	}
++}
++
++func TestNewPreservesSignedAgentCardPayload(t *testing.T) {
++	card := &protocolserver.AgentCard{
++		Name: "remote",
++		URL:  "https://legacy.example.com",
++		SupportedInterfaces: []protocolserver.AgentInterface{
++			{
++				URL:             "https://grpc.example.com",
++				ProtocolBinding: "GRPC",
++				ProtocolVersion: protocol.ProtocolVersionV1,
++			},
++			{
++				URL:             "https://jsonrpc.example.com",
++				ProtocolBinding: protocol.ProtocolBindingJSONRPC,
++				ProtocolVersion: protocol.ProtocolVersionV1,
++			},
++		},
++		SecurityRequirements: protocol.SecurityRequirements{{"taskApiKey": {}}},
++		Signatures: []protocolserver.AgentCardSignature{{
++			Protected: "header",
++			Signature: "signature",
++		}},
++	}
++	snapshotJSON, err := json.Marshal(card)
++	if err != nil {
++		t.Fatalf("marshal Agent Card snapshot failed: %v", err)
++	}
++	var snapshot protocolserver.AgentCard
++	if err := json.Unmarshal(snapshotJSON, &snapshot); err != nil {
++		t.Fatalf("unmarshal Agent Card snapshot failed: %v", err)
++	}
++	remote, err := New(WithAgentCard(card))
++	if err != nil {
++		t.Fatalf("New failed: %v", err)
++	}
++	if !reflect.DeepEqual(card, &snapshot) {
++		t.Fatalf("input signed Agent Card = %#v, want original payload %#v", card, &snapshot)
++	}
++	if got := remote.GetAgentCard(); !reflect.DeepEqual(got, &snapshot) {
++		t.Fatalf("stored signed Agent Card = %#v, want original payload %#v", got, &snapshot)
++	}
++}
+diff --git a/agent/a2aagent/v1/agent_runtime_test.go b/agent/a2aagent/v1/agent_runtime_test.go
+index 6df6fdc9..6126acaf 100644
+--- a/agent/a2aagent/v1/agent_runtime_test.go
++++ b/agent/a2aagent/v1/agent_runtime_test.go
+@@ -12,6 +12,7 @@ import (
+ 	"context"
+ 	"encoding/json"
+ 	"errors"
++	"fmt"
+ 	"net/http"
+ 	"net/http/httptest"
+ 	"strings"
+@@ -158,6 +159,180 @@ func TestNewDiscoversCardFromPathPrefixWithLegacyFallback(t *testing.T) {
+ 	}
+ }
+ 
++func TestNewUsesPrimaryInterfaceBindingAndTenant(t *testing.T) {
++	requestErrCh := make(chan error, 1)
++	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		var requestErr error
++		defer func() { requestErrCh <- requestErr }()
++		if r.URL.EscapedPath() != "/tenant-a/message:send" {
++			requestErr = fmt.Errorf("path = %s", r.URL.EscapedPath())
++		}
++		var body map[string]any
++		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
++			requestErr = err
++		}
++		if body["tenant"] != "tenant-a" {
++			requestErr = fmt.Errorf("tenant = %v", body["tenant"])
++		}
++		w.Header().Set("Content-Type", protocol.MediaTypeA2AJSON)
++		_ = json.NewEncoder(w).Encode(map[string]any{"message": body["message"]})
++	}))
++	defer server.Close()
++
++	remote, err := New(WithAgentCard(&protocolserver.AgentCard{
++		Name: "remote",
++		SupportedInterfaces: []protocolserver.AgentInterface{{
++			URL:             server.URL,
++			ProtocolBinding: protocol.ProtocolBindingHTTPJSON,
++			ProtocolVersion: protocol.ProtocolVersionV1,
++			Tenant:          "tenant-a",
++		}},
++	}))
++	if err != nil {
++		t.Fatalf("New failed: %v", err)
++	}
++	message := protocol.NewMessage(
++		protocol.MessageRoleUser,
++		[]*protocol.Part{protocol.NewTextPart("hello")},
++	)
++	if _, err := remote.a2aClient.SendMessage(context.Background(), protocol.SendMessageParams{
++		Message: message,
++	}); err != nil {
++		t.Fatalf("SendMessage failed: %v", err)
++	}
++	if err := <-requestErrCh; err != nil {
++		t.Fatal(err)
++	}
++}
++
++func TestNewSelectsFirstSupportedInterface(t *testing.T) {
++	requestErrCh := make(chan error, 1)
++	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		var requestErr error
++		defer func() { requestErrCh <- requestErr }()
++		var request struct {
++			ID     any            `json:"id"`
++			Params map[string]any `json:"params"`
++		}
++		if r.URL.EscapedPath() != "/jsonrpc" {
++			requestErr = fmt.Errorf("path = %s", r.URL.EscapedPath())
++			return
++		}
++		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
++			requestErr = err
++			return
++		}
++		if request.Params["tenant"] != "json-tenant" {
++			requestErr = fmt.Errorf("tenant = %v", request.Params["tenant"])
++			return
++		}
++		message := protocol.NewMessage(
++			protocol.MessageRoleAgent,
++			[]*protocol.Part{protocol.NewTextPart("ok")},
++		)
++		result, err := json.Marshal(protocol.NewSendMessageResponseMessage(&message))
++		if err != nil {
++			requestErr = err
++			return
++		}
++		w.Header().Set("Content-Type", "application/json")
++		_ = json.NewEncoder(w).Encode(map[string]any{
++			"jsonrpc": "2.0",
++			"id":      request.ID,
++			"result":  json.RawMessage(result),
++		})
++	}))
++	defer server.Close()
++
++	remote, err := New(WithAgentCard(&protocolserver.AgentCard{
++		Name: "remote",
++		SupportedInterfaces: []protocolserver.AgentInterface{
++			{
++				URL:             server.URL + "/grpc",
++				ProtocolBinding: "GRPC",
++				ProtocolVersion: protocol.ProtocolVersionV1,
++				Tenant:          "grpc-tenant",
++			},
++			{
++				URL:             server.URL + "/legacy-jsonrpc",
++				ProtocolBinding: protocol.ProtocolBindingJSONRPC,
++				ProtocolVersion: "0.3",
++				Tenant:          "legacy-tenant",
++			},
++			{
++				URL:             server.URL + "/jsonrpc",
++				ProtocolBinding: protocol.ProtocolBindingJSONRPC,
++				ProtocolVersion: protocol.ProtocolVersionV1 + ".7",
++				Tenant:          "json-tenant",
++			},
++		},
++	}))
++	if err != nil {
++		t.Fatalf("New failed: %v", err)
++	}
++	message := protocol.NewMessage(
++		protocol.MessageRoleUser,
++		[]*protocol.Part{protocol.NewTextPart("hello")},
++	)
++	if _, err := remote.a2aClient.SendMessage(context.Background(), protocol.SendMessageParams{
++		Message: message,
++	}); err != nil {
++		t.Fatalf("SendMessage failed: %v", err)
++	}
++	if err := <-requestErrCh; err != nil {
++		t.Fatal(err)
++	}
++}
++
++func TestNewExplicitClientOptionsOverrideAgentCardBinding(t *testing.T) {
++	_, err := New(
++		WithAgentCard(&protocolserver.AgentCard{
++			Name: "remote",
++			SupportedInterfaces: []protocolserver.AgentInterface{{
++				URL:             "http://localhost:8080",
++				ProtocolBinding: "unsupported",
++				ProtocolVersion: protocol.ProtocolVersionV1,
++			}},
++		}),
++		WithA2AClientExtraOptions(client.WithProtocolBinding(protocol.ProtocolBindingJSONRPC)),
++	)
++	if err != nil {
++		t.Fatalf("New failed: %v", err)
++	}
++}
++
++func TestNewRejectsIncompatibleProtocolVersions(t *testing.T) {
++	_, err := New(WithAgentCard(&protocolserver.AgentCard{
++		Name: "remote",
++		SupportedInterfaces: []protocolserver.AgentInterface{{
++			URL:             "http://localhost:8080",
++			ProtocolBinding: protocol.ProtocolBindingJSONRPC,
++			ProtocolVersion: "0.3",
++		}},
++	}))
++	if err == nil || !strings.Contains(err.Error(), "no interface compatible with A2A protocol 1.0") {
++		t.Fatalf("New error = %v, want incompatible protocol version", err)
++	}
++}
++
++func TestCompatibleProtocolVersion(t *testing.T) {
++	tests := map[string]bool{
++		"":        true,
++		"1.0":     true,
++		"1.0.0":   true,
++		"1.0.7":   true,
++		"0.3":     false,
++		"1.1":     false,
++		"1.0.x":   false,
++		"1.0.0.0": false,
++	}
++	for version, want := range tests {
++		if got := isCompatibleProtocolVersion(version); got != want {
++			t.Errorf("isCompatibleProtocolVersion(%q) = %v, want %v", version, got, want)
++		}
++	}
++}
++
+ func TestRunValidationAndStreamingSelection(t *testing.T) {
+ 	invocation := &agent.Invocation{InvocationID: "invocation"}
+ 	remote := &A2AAgent{name: "remote"}
+diff --git a/server/a2a/v1/options_agent_card_test.go b/server/a2a/v1/options_agent_card_test.go
+index 5363e92f..a4ea4e23 100644
+--- a/server/a2a/v1/options_agent_card_test.go
++++ b/server/a2a/v1/options_agent_card_test.go
+@@ -161,6 +161,21 @@ func TestAgentCardValidationToolsAndHandler(t *testing.T) {
+ 	}
+ }
+ 
++func TestNormalizeJSONRPCEndpoint(t *testing.T) {
++	tests := map[string]string{
++		"localhost:8080":                        "http://localhost:8080/",
++		"http://example.com/api/v1":             "http://example.com/api/v1/",
++		"http://example.com/api/v1/":            "http://example.com/api/v1/",
++		"http://example.com/a%2Fb?access_key=1": "http://example.com/a%2Fb/?access_key=1",
++		"http://example.com/a%2F?access_key=1":  "http://example.com/a%2F/?access_key=1",
++	}
++	for input, want := range tests {
++		if got := normalizeJSONRPCEndpoint(input); got != want {
++			t.Errorf("normalizeJSONRPCEndpoint(%q) = %q, want %q", input, got, want)
++		}
++	}
++}
++
+ func TestServerContextAuthenticationAndOptions(t *testing.T) {
+ 	if id, ok := UserIDFromContext(nil); ok || id != "" {
+ 		t.Fatalf("nil context user = (%q, %v)", id, ok)
+diff --git a/server/a2a/v1/server_mode_test.go b/server/a2a/v1/server_mode_test.go
+index cc8b9c99..ea98983f 100644
+--- a/server/a2a/v1/server_mode_test.go
++++ b/server/a2a/v1/server_mode_test.go
+@@ -10,11 +10,13 @@ package a2a
+ 
+ import (
+ 	"context"
++	"encoding/json"
+ 	"errors"
+ 	"net/http"
+ 	"net/http/httptest"
+ 	"testing"
+ 
++	a2aclient "trpc.group/trpc-go/trpc-a2a-go/v2/client"
+ 	"trpc.group/trpc-go/trpc-a2a-go/v2/protocol"
+ 	a2aserver "trpc.group/trpc-go/trpc-a2a-go/v2/server"
+ 	"trpc.group/trpc-go/trpc-a2a-go/v2/taskmanager"
+@@ -562,6 +564,198 @@ func TestServerRoutesPrimarySupportedInterface(t *testing.T) {
+ 	if recorder.Code != http.StatusOK {
+ 		t.Fatalf("primary interface status = %d, want %d", recorder.Code, http.StatusOK)
+ 	}
++	var servedCard a2aserver.AgentCard
++	if err := json.Unmarshal(recorder.Body.Bytes(), &servedCard); err != nil {
++		t.Fatalf("agent card unmarshal failed: %v", err)
++	}
++	if got, want := servedCard.PrimaryURL(), "http://example.com/primary"; got != want {
++		t.Fatalf("served primary URL = %q, want %q", got, want)
++	}
++}
++
++func TestServerDoesNotMutateInputAgentCardInterfaces(t *testing.T) {
++	card := a2aserver.AgentCard{
++		Name: "agent",
++		SupportedInterfaces: []a2aserver.AgentInterface{{
++			URL:             "http://example.com/agent",
++			ProtocolBinding: "JSONRPC",
++			ProtocolVersion: protocol.ProtocolVersionV1,
++		}},
++	}
++	if _, err := New(
++		WithRunner(&modeTestRunner{}),
++		WithAgentCard(card),
++	); err != nil {
++		t.Fatalf("New failed: %v", err)
++	}
++	if got, want := card.SupportedInterfaces[0].URL, "http://example.com/agent"; got != want {
++		t.Fatalf("input card URL = %q, want unchanged %q", got, want)
++	}
++}
++
++func TestServerRejectsSignedAgentCardRequiringNormalization(t *testing.T) {
++	card := a2aserver.AgentCard{
++		Name: "agent",
++		URL:  "http://example.com/agent/",
++		Signatures: []a2aserver.AgentCardSignature{{
++			Protected: "header",
++			Signature: "signature",
++		}},
++	}
++	_, err := New(
++		WithRunner(&modeTestRunner{}),
++		WithAgentCard(card),
++	)
++	const want = "signed agent card requires normalization; provide a card signed with the final served URL"
++	if err == nil || err.Error() != want {
++		t.Fatalf("New error = %v, want %q", err, want)
++	}
++}
++
++func TestServerAcceptsExactSignedAgentCard(t *testing.T) {
++	card := a2aserver.AgentCard{
++		Name: "agent",
++		URL:  "http://example.com/agent",
++		SupportedInterfaces: []a2aserver.AgentInterface{{
++			URL:             "http://example.com/agent",
++			ProtocolBinding: "JSONRPC",
++			ProtocolVersion: protocol.ProtocolVersionV1,
++		}},
++		Signatures: []a2aserver.AgentCardSignature{{
++			Protected: "header",
++			Signature: "signature",
++		}},
++	}
++	if _, err := New(
++		WithRunner(&modeTestRunner{}),
++		WithAgentCard(card),
++	); err != nil {
++		t.Fatalf("New failed: %v", err)
++	}
++}
++
++func TestServerKeepsAdvertisedAndMountedJSONRPCEndpointAligned(t *testing.T) {
++	tests := []struct {
++		name             string
++		path             string
++		explicitEndpoint bool
++	}{
++		{name: "explicit endpoint", path: "/rpc", explicitEndpoint: true},
++		{name: "escaped slash", path: "/a%2Fb"},
++	}
++	for _, test := range tests {
++		t.Run(test.name, func(t *testing.T) {
++			httpServer := httptest.NewUnstartedServer(nil)
++			endpoint := "http://" + httpServer.Listener.Addr().String() + test.path
++			card := a2aserver.AgentCard{
++				Name: "agent",
++				URL:  endpoint,
++				SupportedInterfaces: []a2aserver.AgentInterface{{
++					URL:             endpoint,
++					ProtocolBinding: protocol.ProtocolBindingJSONRPC,
++					ProtocolVersion: protocol.ProtocolVersionV1,
++				}},
++			}
++			options := []Option{
++				WithRunner(&modeTestRunner{events: legacyResponseEvents("answer")}),
++				WithAgentCard(card),
++			}
++			if test.explicitEndpoint {
++				options = append(options, WithExtraA2AOptions(
++					a2aserver.WithJSONRPCEndpoint(test.path),
++				))
++			}
++			server, err := New(options...)
++			if err != nil {
++				t.Fatalf("New failed: %v", err)
++			}
++			httpServer.Config.Handler = server.Handler()
++			httpServer.Start()
++			t.Cleanup(httpServer.Close)
++
++			cardResponse, err := httpServer.Client().Get(endpoint + protocol.AgentCardPath)
++			if err != nil {
++				t.Fatalf("Get Agent Card failed: %v", err)
++			}
++			defer cardResponse.Body.Close()
++			if cardResponse.StatusCode != http.StatusOK {
++				t.Fatalf("Agent Card status = %d, want %d", cardResponse.StatusCode, http.StatusOK)
++			}
++			var servedCard a2aserver.AgentCard
++			if err := json.NewDecoder(cardResponse.Body).Decode(&servedCard); err != nil {
++				t.Fatalf("decode Agent Card failed: %v", err)
++			}
++			if got := servedCard.PrimaryURL(); got != endpoint {
++				t.Fatalf("served endpoint = %q, want %q", got, endpoint)
++			}
++
++			client, err := a2aclient.NewA2AClient(servedCard.PrimaryURL())
++			if err != nil {
++				t.Fatalf("NewA2AClient failed: %v", err)
++			}
++			message := protocol.NewMessage(
++				protocol.MessageRoleUser,
++				[]*protocol.Part{protocol.NewTextPart("hello")},
++			)
++			response, err := client.SendMessage(context.Background(), protocol.SendMessageParams{
++				Message: message,
++			})
++			if err != nil {
++				t.Fatalf("SendMessage failed: %v", err)
++			}
++			if task := response.GetTask(); task == nil || task.Status.State != protocol.TaskStateCompleted {
++				t.Fatalf("response task = %#v, want completed", task)
++			}
++		})
++	}
++}
++
++func TestNewAgentCardAdvertisesExactSubpathEndpoint(t *testing.T) {
++	httpServer := httptest.NewUnstartedServer(nil)
++	endpoint := "http://" + httpServer.Listener.Addr().String() + "/api/v1/agent"
++	card, err := NewAgentCard(
++		"agent",
++		"description",
++		"1.0.0",
++		endpoint,
++		false,
++	)
++	if err != nil {
++		t.Fatalf("NewAgentCard failed: %v", err)
++	}
++	if got, want := card.PrimaryURL(), endpoint+"/"; got != want {
++		t.Fatalf("primary URL = %q, want %q", got, want)
++	}
++
++	server, err := New(
++		WithRunner(&modeTestRunner{events: legacyResponseEvents("answer")}),
++		WithAgentCard(card),
++	)
++	if err != nil {
++		t.Fatalf("New failed: %v", err)
++	}
++	httpServer.Config.Handler = server.Handler()
++	httpServer.Start()
++	t.Cleanup(httpServer.Close)
++
++	client, err := a2aclient.NewA2AClient(card.PrimaryURL())
++	if err != nil {
++		t.Fatalf("NewA2AClient failed: %v", err)
++	}
++	message := protocol.NewMessage(
++		protocol.MessageRoleUser,
++		[]*protocol.Part{protocol.NewTextPart("hello")},
++	)
++	response, err := client.SendMessage(context.Background(), protocol.SendMessageParams{
++		Message: message,
++	})
++	if err != nil {
++		t.Fatalf("SendMessage failed: %v", err)
++	}
++	task := response.GetTask()
++	if task == nil || task.Status.State != protocol.TaskStateCompleted {
++		t.Fatalf("response task = %#v, want completed", task)
++	}
+ }
+ 
+ func TestDataPartUsesJSONRepresentation(t *testing.T) {
+@@ -675,7 +869,7 @@ func TestNewAgentCardAdvertisesV1JSONRPCInterface(t *testing.T) {
+ 		t.Fatalf("supported interface count = %d, want 1", len(card.SupportedInterfaces))
+ 	}
+ 	iface := card.SupportedInterfaces[0]
+-	if iface.URL != "http://127.0.0.1:8888" ||
++	if iface.URL != "http://127.0.0.1:8888/" ||
+ 		iface.ProtocolBinding != "JSONRPC" ||
+ 		iface.ProtocolVersion != protocol.ProtocolVersionV1 {
+ 		t.Fatalf("supported interface = %#v", iface)
+diff --git a/test/a2a_server_e2e_test.go b/test/a2a_server_e2e_test.go
+index 91793cca..4973afc5 100644
+--- a/test/a2a_server_e2e_test.go
++++ b/test/a2a_server_e2e_test.go
+@@ -223,31 +223,32 @@ func TestA2AProtocolVersionMatrixE2E(t *testing.T) {
+ 			)
+ 
+ 			v1Method := "SendMessage"
+-			v0Method := "message/send"
+ 			if streaming {
+ 				v1Method = "SendStreamingMessage"
+-				v0Method = "message/stream"
+ 			}
+ 			failureCases := []struct {
+ 				name           string
+ 				client         a2aProtocolGeneration
+ 				serverURL      string
+ 				serverCall     *a2aE2ERunner
+-				expectedMethod string
++				expectedError  string
++				expectedDetail string
+ 			}{
+ 				{
+ 					name:           "v1_client_to_v0_server",
+ 					client:         a2aProtocolV1,
+ 					serverURL:      legacyServer.URL,
+ 					serverCall:     legacyBackend,
+-					expectedMethod: v1Method,
++					expectedError:  "Method not found",
++					expectedDetail: v1Method,
+ 				},
+ 				{
+ 					name:           "v0_client_to_v1_server_without_compatibility",
+ 					client:         a2aProtocolV0,
+ 					serverURL:      v1OnlyServer.URL,
+ 					serverCall:     v1OnlyBackend,
+-					expectedMethod: v0Method,
++					expectedError:  "Version not supported",
++					expectedDetail: "0.3",
+ 				},
+ 			}
+ 			for _, test := range failureCases {
+@@ -259,8 +260,8 @@ func TestA2AProtocolVersionMatrixE2E(t *testing.T) {
+ 						streaming,
+ 						mode+"-"+test.name,
+ 					)
+-					require.ErrorContains(t, err, "Method not found")
+-					require.ErrorContains(t, err, test.expectedMethod)
++					require.ErrorContains(t, err, test.expectedError)
++					require.ErrorContains(t, err, test.expectedDetail)
+ 					require.Len(t, test.serverCall.Calls(), callsBefore)
+ 				})
+ 			}
+diff --git a/test/a2a_task_e2e_test.go b/test/a2a_task_e2e_test.go
+index 26b1f0c3..e36c210e 100644
+--- a/test/a2a_task_e2e_test.go
++++ b/test/a2a_task_e2e_test.go
+@@ -10,6 +10,7 @@ package e2e
+ 
+ import (
+ 	"context"
++	"errors"
+ 	"strings"
+ 	"sync"
+ 	"testing"
+@@ -18,9 +19,11 @@ import (
+ 	"github.com/stretchr/testify/require"
+ 	legacyclient "trpc.group/trpc-go/trpc-a2a-go/client"
+ 	legacyprotocol "trpc.group/trpc-go/trpc-a2a-go/protocol"
++	v1auth "trpc.group/trpc-go/trpc-a2a-go/v2/auth"
+ 	v1client "trpc.group/trpc-go/trpc-a2a-go/v2/client"
+ 	v1protocol "trpc.group/trpc-go/trpc-a2a-go/v2/protocol"
+ 	"trpc.group/trpc-go/trpc-a2a-go/v2/push"
++	v1server "trpc.group/trpc-go/trpc-a2a-go/v2/server"
+ 	"trpc.group/trpc-go/trpc-a2a-go/v2/taskmanager"
+ 	"trpc.group/trpc-go/trpc-a2a-go/v2/taskmanager/memory"
+ 	"trpc.group/trpc-go/trpc-agent-go/agent"
+@@ -380,6 +383,103 @@ func TestA2ARetainingTaskManagerE2E(t *testing.T) {
+ 	})
+ }
+ 
++func TestA2ARetainedTasksAreScopedByUser(t *testing.T) {
++	const apiKeyHeader = "X-API-Key"
++	server := newV1A2AE2EServer(
++		t,
++		&a2aE2ERunner{},
++		false,
++		a2aserver.WithTaskManagerBuilder(func(
++			processor taskmanager.MessageProcessor,
++		) (taskmanager.TaskManager, error) {
++			return memory.NewTaskManager(
++				processor,
++				memory.WithOwnerResolver(func(ctx context.Context) (string, error) {
++					userID, ok := a2aserver.UserIDFromContext(ctx)
++					if !ok || userID == "" {
++						return "", errors.New("authenticated user ID is required")
++					}
++					return userID, nil
++				}),
++			)
++		}),
++		a2aserver.WithExtraA2AOptions(v1server.WithAuthProvider(
++			v1auth.NewAPIKeyAuthProvider(map[string]string{
++				"owner-a-key": "owner-a",
++				"owner-b-key": "owner-b",
++			}, apiKeyHeader),
++		)),
++	)
++	unauthenticatedClient, err := v1client.NewA2AClient(server.URL)
++	require.NoError(t, err)
++	invalidClient, err := v1client.NewA2AClient(
++		server.URL,
++		v1client.WithAPIKeyAuth("invalid-key", apiKeyHeader),
++	)
++	require.NoError(t, err)
++	ownerAClient, err := v1client.NewA2AClient(
++		server.URL,
++		v1client.WithAPIKeyAuth("owner-a-key", apiKeyHeader),
++	)
++	require.NoError(t, err)
++	ownerBClient, err := v1client.NewA2AClient(
++		server.URL,
++		v1client.WithAPIKeyAuth("owner-b-key", apiKeyHeader),
++	)
++	require.NoError(t, err)
++	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
++	defer cancel()
++
++	_, err = unauthenticatedClient.ListTasks(ctx, v1protocol.ListTasksParams{})
++	require.ErrorContains(t, err, "unexpected http status 401")
++	_, err = invalidClient.ListTasks(ctx, v1protocol.ListTasksParams{})
++	require.ErrorContains(t, err, "unexpected http status 401")
++
++	returnImmediately := true
++	response, err := ownerAClient.SendMessage(
++		ctx,
++		v1protocol.SendMessageParams{
++			Message: v1protocol.NewMessage(
++				v1protocol.MessageRoleUser,
++				[]*v1protocol.Part{v1protocol.NewTextPart("owner-scoped")},
++			),
++			Configuration: &v1protocol.SendMessageConfiguration{
++				ReturnImmediately: &returnImmediately,
++			},
++		},
++	)
++	require.NoError(t, err)
++	task := response.GetTask()
++	require.NotNil(t, task)
++
++	_, err = ownerAClient.GetTasks(
++		ctx,
++		v1protocol.TaskQueryParams{ID: task.ID},
++		v1client.WithRequestHeader("X-User-ID", "owner-b"),
++	)
++	require.NoError(t, err)
++	_, err = ownerBClient.GetTasks(
++		ctx,
++		v1protocol.TaskQueryParams{ID: task.ID},
++		v1client.WithRequestHeader("X-User-ID", "owner-a"),
++	)
++	require.Error(t, err)
++
++	ownerATasks, err := ownerAClient.ListTasks(
++		ctx,
++		v1protocol.ListTasksParams{},
++	)
++	require.NoError(t, err)
++	require.Len(t, ownerATasks.Tasks, 1)
++	require.Equal(t, task.ID, ownerATasks.Tasks[0].ID)
++	ownerBTasks, err := ownerBClient.ListTasks(
++		ctx,
++		v1protocol.ListTasksParams{},
++	)
++	require.NoError(t, err)
++	require.Empty(t, ownerBTasks.Tasks)
++}
++
+ func TestA2AStatelessTaskAPIBoundariesE2E(t *testing.T) {
+ 	backend := &a2aE2ERunner{}
+ 	server := newV1A2AE2EServer(t, backend, true)

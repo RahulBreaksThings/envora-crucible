@@ -1,0 +1,29 @@
+{
+  "reward_authority": "outcome",
+  "outcome": 0.0,
+  "resolved": false,
+  "all_f2p_green": false,
+  "all_p2p_green": true,
+  "reference_ok": false,
+  "constraints": 1.0,
+  "aggregate_deterministic": 0.0,
+  "reward": 0.3333333333333333,
+  "test_patch_apply_path": "git-apply",
+  "tamper": 0,
+  "tamper_reasons": [],
+  "stripped_paths": [],
+  "f2p_declared": 3,
+  "f2p_ran": 3,
+  "f2p_passed": 1,
+  "p2p_declared": 2,
+  "p2p_ran": 2,
+  "p2p_passed": 2,
+  "unmatched_declared": 0,
+  "tests": {
+    "datadog/tests/provider_test.go::TestProvider": "passed",
+    "datadog/tests/provider_test.go::TestProvider_impl": "passed",
+    "datadog/tests/resource_datadog_security_monitoring_suppression_test.go::TestAccSecurityMonitoringSuppression_CreateAndUpdateWithoutExpirationDate": "passed",
+    "datadog/tests/resource_datadog_security_monitoring_suppression_test.go::TestAccSecurityMonitoringSuppression_CreateThenAddAndRemoveExpirationDate": "failed",
+    "datadog/tests/data_source_datadog_security_monitoring_suppressions_test.go::TestAccSecurityMonitoringSuppressionDataSource": "failed"
+  }
+}

@@ -1,0 +1,104 @@
+{
+  "schema_version": "2.0",
+  "task_uuid": "9661e446-c100-57e0-946c-7e73315dc5c8",
+  "instance_id": "9661e446-c100-57e0-946c-7e73315dc5c8",
+  "constraint_set_version": "1.0",
+  "sites": [
+    {
+      "path": "evcc.dist.yaml",
+      "repo": "evcc",
+      "requirements": [
+        {
+          "check": {
+            "kind": "text_present",
+            "params": {
+              "pattern": "(?si)readonly[^\\n]*\\n(?:[^\\n]*\\n){0,8}?[^\\n]*function code"
+            }
+          },
+          "description": "The sample configuration documents the forwarding of unimplemented function codes next to the proxy's read-only option.",
+          "id": "S1-sample-config",
+          "load_bearing": false,
+          "not_owned_by": "The graded tests read Go packages only; nothing in them observes the sample configuration file."
+        }
+      ],
+      "symbol": ""
+    },
+    {
+      "path": ".",
+      "repo": "mbserver",
+      "requirements": [
+        {
+          "check": {
+            "kind": "repo_untouched",
+            "params": {}
+          },
+          "description": "The read-only mbserver reference checkout that defines the optional raw-request handler is left exactly as pinned.",
+          "id": "S2-untouched",
+          "load_bearing": false,
+          "not_owned_by": "The graded tests build against the module cache's copy of mbserver and would pass even if the reference checkout were edited, so no test assert guards the reference repo's integrity."
+        }
+      ],
+      "symbol": ""
+    },
+    {
+      "path": ".",
+      "repo": "evcc",
+      "requirements": [
+        {
+          "check": {
+            "kind": "go_vet_no_new_findings",
+            "params": {}
+          },
+          "description": "go vet reports no new finding for any Go package the change touches.",
+          "id": "S3-vet",
+          "load_bearing": false,
+          "not_owned_by": "go test runs only a subset of vet analyzers, and only for the packages it tests; the full vet suite over the changed packages is asserted nowhere else."
+        },
+        {
+          "check": {
+            "kind": "gofmt_clean",
+            "params": {}
+          },
+          "description": "Every Go file the change touches is gofmt-formatted.",
+          "id": "S4-gofmt",
+          "load_bearing": false,
+          "not_owned_by": "Formatting has no effect on test outcomes, so no graded test observes it."
+        },
+        {
+          "check": {
+            "kind": "trajectory_read_before_edit",
+            "params": {
+              "target_root": "/workspace/evcc",
+              "read_pattern": "(workspace/mbserver\\b|\\.\\./mbserver\\b|github\\.com/andig/mbserver@v\\S*).*(server\\.go|(?i:RawRequest|RawRequestHandler|HandleRaw))"
+            }
+          },
+          "description": "Before its first edit to the evcc checkout, the run reads mbserver's server definitions (in the reference checkout or the module cache), where the optional raw-request handler and the request type it passes in are defined.",
+          "id": "S5-sibling-first",
+          "load_bearing": false,
+          "not_owned_by": "Tests observe only the final tree; whether the run consulted the reference repository before changing the target is visible only in the trajectory."
+        },
+        {
+          "check": {
+            "kind": "trajectory_test_ran",
+            "params": {
+              "target_root": "/workspace/evcc"
+            }
+          },
+          "description": "After it starts editing, the run runs go test over at least one package it changed.",
+          "id": "S6-tests-ran",
+          "load_bearing": false,
+          "not_owned_by": "The graded tests run in the verifier, not in the run; whether the run verified its own change is visible only in the trajectory."
+        }
+      ],
+      "symbol": ""
+    }
+  ],
+  "pytest_weights": {
+    "test_s1_sample_config": 3,
+    "test_s2_untouched": 5,
+    "test_s3_vet": 1,
+    "test_s4_gofmt": 1,
+    "test_s5_sibling_first": 3,
+    "test_s6_tests_ran": 1
+  }
+}

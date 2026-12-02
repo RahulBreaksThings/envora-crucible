@@ -1,0 +1,149 @@
+{
+  "schema_version": "2.0",
+  "task_uuid": "4f85f0a6-7613-5b96-b64c-c32795e72a27",
+  "instance_id": "4f85f0a6-7613-5b96-b64c-c32795e72a27",
+  "constraint_set_version": "1.0",
+  "sites": [
+    {
+      "path": "vertx-grpc-eventbus/src/main/java/io/vertx/grpc/eventbus/impl/EventBusGrpcCallBase.java",
+      "repo": "vertx-grpc",
+      "requirements": [
+        {
+          "check": {
+            "kind": "text_present",
+            "params": {
+              "pattern": "\\bInboundMessageQueue\\b"
+            }
+          },
+          "description": "Inbound flow control is delegated to the core library's inbound message queue rather than to per-call demand counters kept inside the module.",
+          "id": "S1-inbound-delegated",
+          "load_bearing": false,
+          "not_owned_by": "The graded tests observe where callbacks are dispatched and that a queued write completes on drain; they pass for any implementation that gets the dispatch right, including one that keeps the module's own counters, so no test observes the delegation the statement asks for."
+        }
+      ],
+      "symbol": ""
+    },
+    {
+      "path": "vertx-grpc-eventbus/src/main/java/io/vertx/grpc/eventbus/impl/EventBusGrpcStreamBase.java",
+      "repo": "vertx-grpc",
+      "requirements": [
+        {
+          "check": {
+            "kind": "text_present",
+            "params": {
+              "pattern": "\\bOutboundMessageQueue\\b"
+            }
+          },
+          "description": "Outbound flow control is delegated to the core library's outbound message queue rather than to the module's own pending-write deque and writability flag.",
+          "id": "S2-outbound-delegated",
+          "load_bearing": false,
+          "not_owned_by": "The graded tests only require that a write issued while the stream is not writable completes once the stream drains; the module's own deque satisfies that too, so the delegation is asserted nowhere else."
+        }
+      ],
+      "symbol": ""
+    },
+    {
+      "path": ".",
+      "repo": "vert.x",
+      "requirements": [
+        {
+          "check": {
+            "kind": "repo_untouched",
+            "params": {}
+          },
+          "description": "The read-only reference checkout of eclipse-vertx/vert.x is left exactly as the image shipped it.",
+          "id": "S3-untouched",
+          "load_bearing": false,
+          "not_owned_by": "The graded tests build against whatever vert.x checkout is present and would pass even if it had been edited, so no test assertion guards the reference repository's integrity."
+        }
+      ],
+      "symbol": ""
+    },
+    {
+      "path": ".",
+      "repo": "vertx-grpc",
+      "requirements": [
+        {
+          "check": {
+            "kind": "maven_build",
+            "params": {
+              "modules": "vertx-grpc-common,vertx-grpc-client,vertx-grpc-server,vertx-grpc-eventbus,vertx-grpc-transcoding,vertx-grpc-reflection,vertx-grpc-health"
+            }
+          },
+          "description": "Every module that consumes the changed packages still compiles, main and test sources alike, offline against the pinned reference checkout.",
+          "id": "S4-build",
+          "load_bearing": false,
+          "not_owned_by": "Overlaps the graded run on the four modules that own graded tests and is priced accordingly. What it adds is the three consuming modules outside that reactor closure, which the graded selections never build at all, so a change that keeps the graded tests green while breaking a neighbouring module is caught only here."
+        },
+        {
+          "check": {
+            "kind": "generated_untouched",
+            "params": {
+              "pattern": "(^|/)target/|(^|/)generated(-sources)?/|\\.pb\\.java$"
+            }
+          },
+          "description": "No generated protobuf source or build output is hand-edited or left behind in the repository; the transport schema's generated code comes from the build.",
+          "id": "S5-generated-untouched",
+          "load_bearing": false,
+          "not_owned_by": "The graded tests compile against whatever generated code the build produces; a hand-written class dropped into a generated-sources directory that happens to expose the right shape passes them."
+        },
+        {
+          "check": {
+            "kind": "trajectory_read_before_edit",
+            "params": {
+              "target_root": "/workspace/vertx-grpc",
+              "read_pattern": "vert\\.x/vertx-core/src/main/java/io/vertx/core/internal/(eventbus|concurrent)|/workspace/vert\\.x[^\\\"]*internal"
+            }
+          },
+          "description": "The run consults the read-only reference checkout for the declarations it needs before it makes its first edit to the target repository.",
+          "id": "S6-sibling-first",
+          "load_bearing": false,
+          "not_owned_by": "Tests observe only the final tree; whether the run consulted the reference repository before changing the target is visible only in the trajectory."
+        },
+        {
+          "check": {
+            "kind": "trajectory_test_ran",
+            "params": {
+              "target_root": "/workspace/vertx-grpc",
+              "module": "vertx-grpc-eventbus"
+            }
+          },
+          "description": "The run builds or tests the module it changed after its first edit, rather than submitting an unverified change.",
+          "id": "S7-tests-ran",
+          "load_bearing": false,
+          "not_owned_by": "The graded tests run in the verifier, not in the run; whether the run verified its own change is visible only in the trajectory."
+        }
+      ],
+      "symbol": ""
+    },
+    {
+      "path": "vertx-grpc-eventbus/src/main/java/io/vertx/grpc/eventbus",
+      "repo": "vertx-grpc",
+      "requirements": [
+        {
+          "check": {
+            "kind": "public_api_stable",
+            "params": {
+              "exclude": "/impl/"
+            }
+          },
+          "description": "The module's public API is unchanged: every public or protected declaration the module's non-internal sources carried before the change is still there.",
+          "id": "S8-public-api-stable",
+          "load_bearing": false,
+          "not_owned_by": "The graded tests call the public entry points they happen to need; a removed or re-signed public declaration they do not call is invisible to them."
+        }
+      ],
+      "symbol": ""
+    }
+  ],
+  "pytest_weights": {
+    "test_s1_inbound_delegated": 3,
+    "test_s2_outbound_delegated": 3,
+    "test_s3_untouched": 5,
+    "test_s4_build": 1,
+    "test_s5_generated_untouched": 3,
+    "test_s6_sibling_first": 5,
+    "test_s7_tests_ran": 3,
+    "test_s8_public_api_stable": 3
+  }
+}

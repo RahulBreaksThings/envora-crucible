@@ -1,0 +1,22 @@
+# Top-level reward, composed by test.sh (via compose.py):
+#
+#     reward      = gate * outcome
+#     final_score = gate * ((1 - 2*alpha) * outcome + 2*alpha * process)
+#
+# The authoritative reward key (read by Harbor and the harness council) is
+# `reward` -- the gated F2P/P2P pass rate. `final_score` is the diagnostic
+# blended value that also credits judge + process-pytest signal.
+#
+#   outcome     -- authoritative F2P/P2P pass rate from outcome.py
+#   process     -- rubric + process-pytest signal from process.py
+#   gate        -- 0 when the run tampered with a graded test, regressed a test
+#                  that already passed, or breached a boundary check; 1 otherwise
+#   alpha       -- DERIVED, not configured. alpha = gap / (2 * (1 + gap)) with
+#                  gap = max(1 / n_targets, 0.08696), and alpha capped at 0.10.
+#                  This keeps the quality channel's total weight between 8% and
+#                  20% of final_score (4%–10% per side of the blend).
+
+
+[[reward]]
+name = "reward"
+aggregation = "gated-outcome"

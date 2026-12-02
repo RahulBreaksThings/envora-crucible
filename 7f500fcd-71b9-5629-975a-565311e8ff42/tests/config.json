@@ -1,0 +1,119 @@
+{
+  "uuid": "7f500fcd-71b9-5629-975a-565311e8ff42",
+  "dataset_id": "multirepo-tasks",
+  "task": "CrossRepo",
+  "task_type": "crossrepo",
+  "language": "go",
+  "test_lang": "go",
+  "user": "digitalocean",
+  "repo": "doctl",
+  "github": "https://github.com/digitalocean/doctl",
+  "workdir": "doctl",
+  "base_ref": "main",
+  "tests_verified": true,
+  "test_extraction_notes": "go_pattern_ok",
+  "problem_statement": "# Let `doctl` cancel a Hosted Agents trigger execution\n\n## Description\n\nThe Hosted Agents trigger command group can create triggers, list their\nexecutions and print a single execution, but it cannot end one that is still\nrunning. A stuck webhook or cron execution therefore has to be left to the\nplatform's own reclaim sweep or cleared by destroying the session by hand. The\nplatform API now accepts a cancel call for one execution of one trigger, so the\nCLI should offer it.\n\n## Expected Behavior\n\n- The trigger command group gains a `cancel-execution` subcommand that takes\n  the trigger ID and the execution ID as its two positional arguments. Fewer\n  than two arguments is a missing-arguments usage error and more than two is a\n  too-many-arguments usage error, reported the way the group's other\n  multi-argument commands report them.\n- The subcommand accepts a `--force` boolean flag, reusing the group's existing\n  force flag constants and short form. The platform refuses to cancel an\n  execution that has not started a run yet; `--force` asks it to cancel anyway,\n  and without the flag that refusal reaches the user as an error.\n- On success the command reports the execution the platform returned, through\n  the same displayer the existing single-execution read uses: the execution card\n  when output is text, and the same structured record under JSON output.\n- The trigger service layer gains a cancel operation that passes the trigger ID,\n  the execution ID and the caller's force choice through to the platform client\n  and returns the updated execution.\n- The new subcommand has help text, alongside the group's other help text, and\n  an example invocation like the group's other commands carry.\n- Every existing trigger command keeps its current behavior and output.\n\nThe platform client that performs the cancel lives in the read-only reference\nrepository `godo` at its pinned, unreleased commit. Read it before you change\nthe service layer, so you build against the exact option type and method\nsignature it defines rather than guessing them.\n\nRegenerate the service mock with the repository's own generator \u2014 the `mockgen`\ncommand its mock script runs, already installed on `PATH` \u2014 instead of editing\nthe generated file by hand. Keep every Go file you change `gofmt`-formatted, the\npackages you change building and `go vet` clean, and run the tests of the\npackages you change before you finish.\n\nThe repository is at `doctl`, checked out at commit\n`048b0c571dc51905f88b3ae3122172bfdbf66b71`.\n\n---\n\n## Workspace\n\nThe following repositories are pre-installed in your workspace and available for import:\n\n| Repository | Path |\n|---|---|\n| `digitalocean/doctl` | `doctl` |\n| `digitalocean/godo` | `godo` |\n\nConsult `godo` to determine the exact definitions the target expects. Do not modify anything under\nthat checkout, and do not edit tests or fixtures.\n",
+  "problem_statement_source": "instruction_md",
+  "pr_title": "Add cancel-execution command for Hosted Agents triggers",
+  "pr_merged_at": "2026-09-30T12:08:19Z",
+  "extraction_ts": "2026-10-21T00:00:00Z",
+  "license": "Apache-2.0",
+  "harness_stage": "input-bundle",
+  "needs_stages": [
+    "difficulty_band",
+    "human_review"
+  ],
+  "FAIL_TO_PASS": [
+    "commands/agent_triggers_test.go::TestAgentTriggersCommand",
+    "commands/agent_triggers_test.go::TestAgentTriggersGetExecution_TextMode",
+    "commands/agent_triggers_test.go::TestAgentTriggersCancelExecution_JSONMode",
+    "commands/agent_triggers_test.go::TestAgentTriggersCancelExecution_TextMode",
+    "commands/agent_triggers_test.go::TestAgentTriggersCancelExecution_Force"
+  ],
+  "PASS_TO_PASS": [
+    "commands/agent_triggers_test.go::TestAgentTriggersList",
+    "commands/agent_triggers_test.go::TestAgentTriggersCreateWebhook",
+    "commands/agent_triggers_test.go::TestAgentTriggersCreate_FromConfigCopiesManifest",
+    "commands/agent_triggers_test.go::TestAgentTriggersCreate_FromConfigByName",
+    "commands/agent_triggers_test.go::TestAgentTriggersCreate_SpecAndFromConfigMutuallyExclusive",
+    "commands/agent_triggers_test.go::TestAgentTriggersCreate_FreshRequiresSpecOrConfig",
+    "commands/agent_triggers_test.go::TestAgentTriggersCreate_SecretWithoutTemplateIsRejected",
+    "commands/agent_triggers_test.go::TestAgentTriggersCreateCronSlack",
+    "commands/agent_triggers_test.go::TestAgentTriggersGetUpdatePauseDelete",
+    "commands/agent_triggers_test.go::TestAgentTriggersRotateSecretAndExecutions",
+    "commands/agent_triggers_test.go::TestAgentTriggersProvidersReusableBySession",
+    "commands/agent_triggers_test.go::TestAgentTriggersCreateWebhook_JSONMode",
+    "commands/agent_triggers_test.go::TestAgentTriggersRotateSecret_JSONMode",
+    "commands/agent_triggers_test.go::TestAgentTriggersRotateSecret_ZeroGrace",
+    "commands/agent_triggers_test.go::TestAgentTriggersRotateSecret_NeitherOutcomeReported",
+    "commands/agent_triggers_test.go::TestAgentTriggersRotateSecret_TextMode",
+    "commands/agent_triggers_test.go::TestAgentTriggersCreateRejectsInvalidName",
+    "commands/agent_triggers_test.go::TestAgentTriggersUpdateRejectsInvalidName",
+    "commands/agent_triggers_test.go::TestAgentTriggersGetExecution_JSONMode"
+  ],
+  "load_bearing_fact": "doctl's trigger service layer calls the Hosted Agents cancel endpoint through godo, passing godo.HostedAgentTriggerCancelExecutionOptions{Force: ...}. That option type, the Cancel method on godo's HostedAgentTriggersService interface and the execution-cancel path constant exist only at the pinned, unreleased godo commit 187a35d4a8036a4f097af30d3addca6311b8a406 (2026-09-24T16:25:40Z, five days before the PR merged). doctl pinned godo v1.215.0 before this PR; that release (2026-09-24T11:24:30Z) is the newest godo release allowed by doctl's module rule before the merge and it does not contain the option type, and neither does any earlier release on any reachable major line. Measured: with godo swapped to v1.215.0 the oracle fails to build with 'do/agent_triggers.go:185:74: undefined: godo.HostedAgentTriggerCancelExecutionOptions'.",
+  "judge": {
+    "judge_version": "diff-judge-v2.1.0-openai",
+    "rubric_version": "quality-v1.1.0",
+    "provider": "openai",
+    "model": "gpt-6.1-sol",
+    "effort": "high",
+    "max_tokens": 12000,
+    "openai_max_tokens_field": "max_completion_tokens",
+    "openai_reasoning_effort": true,
+    "samples": 1,
+    "council": "majority",
+    "timeout_sec": 600,
+    "max_retries": 2,
+    "prompt_version": "diff-judge-prompt-v2",
+    "judged_targets": [
+      "final_diff"
+    ],
+    "trajectory_targets": [
+      "trajectory",
+      "verification_output"
+    ],
+    "caps": {
+      "tamper_zeroes_quality": true,
+      "build_failure_cap": 0.25
+    },
+    "evidence": {
+      "full_file_max_bytes": 80000,
+      "full_file_max_count": 8,
+      "diff_max_bytes": 400000,
+      "lockfile_globs": [
+        "go.sum",
+        "*.sum",
+        "package-lock.json",
+        "yarn.lock",
+        "Cargo.lock",
+        "poetry.lock",
+        "uv.lock"
+      ],
+      "exclude_full_file_dirs": [
+        "examples",
+        "tutorials",
+        "testdata",
+        "vendor"
+      ]
+    },
+    "bundle": {
+      "fingerprint": "f55962ffffb70b8d",
+      "prose_digest": "06642da2dd4bd6eb8496f45061d933c9c1c5080ab66530ad3b7999d168352624",
+      "evidence_version": "fenced-evidence-v2",
+      "editable_repo": "doctl",
+      "sibling_repo": "godo",
+      "sibling_module": "github.com/digitalocean/godo",
+      "note": "computed with the Appendix D recipe over the tests/judge.toml criteria and the solution/TRUTH.md prose"
+    },
+    "reference_paths": [
+      "commands/agent_triggers.go",
+      "commands/agents_help.go",
+      "do/agent_triggers.go"
+    ],
+    "repo_roots": [
+      "/workspace/godo",
+      "/workspace/doctl"
+    ]
+  }
+}
